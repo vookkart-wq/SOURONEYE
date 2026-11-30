@@ -7,6 +7,7 @@ import type { BackgroundJobRecord } from '../shared/types.ts';
 
 const env = getServerEnv();
 const workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 7)}`;
+const WORKER_CONCURRENCY = 50;
 
 async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<void> {
   const supabase = getServiceSupabase();
@@ -88,19 +89,32 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
 }
 
 let polling = false;
-async function pollBackgroundQueue(): Promise<void> {
+async function drainBackgroundQueue(): Promise<void> {
   if (polling) return;
   polling = true;
   try {
     const supabase = getServiceSupabase();
-    const { data: claimed, error } = await supabase.rpc('claim_background_jobs', {
-      p_worker_id: workerId,
-      p_job_types: ['company_enrich', 'job_hydrate_classify', 'roster_enrich'],
-      p_limit: 5
-    });
+    while (true) {
+      const { data: claimed, error } = await supabase.rpc('claim_background_jobs', {
+        p_worker_id: workerId,
+        p_job_types: ['company_enrich', 'job_hydrate_classify', 'roster_enrich'],
+        p_limit: WORKER_CONCURRENCY
+      });
 
-    if (error || !claimed || claimed.length === 0) return;
-    await Promise.all((claimed as BackgroundJobRecord[]).map((j) => processSingleBackgroundJob(j)));
+      if (error || !claimed || claimed.length === 0) break;
+
+      const jobs = claimed as BackgroundJobRecord[];
+      await Promise.all(
+        jobs.map(async (j, idx) => {
+          if (idx > 0) {
+            await new Promise((r) => setTimeout(r, idx * (25 + Math.floor(Math.random() * 35))));
+          }
+          await processSingleBackgroundJob(j);
+        })
+      );
+
+      if (jobs.length < WORKER_CONCURRENCY) break;
+    }
   } catch (err: any) {
     console.warn('[Worker] Queue poll error:', err?.message);
   } finally {
@@ -108,13 +122,14 @@ async function pollBackgroundQueue(): Promise<void> {
   }
 }
 
-console.log(`[SouronEye Worker] Starting (${workerId})...`);
+console.log(`[SouronEye Worker] Starting (${workerId}, concurrency=${WORKER_CONCURRENCY})...`);
 console.log(`[SouronEye Worker] AUTO_RADAR_WORKER_ENABLED=${env.AUTO_RADAR_WORKER_ENABLED}`);
 
 startBackgroundScheduler();
+drainBackgroundQueue().catch(() => {});
 setInterval(() => {
-  pollBackgroundQueue().catch(() => {});
-}, 4000);
+  drainBackgroundQueue().catch(() => {});
+}, 2000);
 
 const shutdown = (sig: string) => {
   console.log(`[SouronEye Worker] ${sig} received, exiting.`);

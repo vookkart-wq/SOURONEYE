@@ -27,7 +27,7 @@ function getProxyAgent(proxyUrl: string): HttpsProxyAgent<string> {
   if (!agent) {
     agent = new HttpsProxyAgent(proxyUrl, {
       keepAlive: true,
-      maxSockets: 80
+      maxSockets: 200
     });
     agentCache.set(proxyUrl, agent);
   }

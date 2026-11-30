@@ -1,5 +1,5 @@
 import { getServiceSupabase } from '../db.ts';
-import { fetchViaResidentialProxy, nextBotUserAgent, CHROME_UA } from './residentialProxy.ts';
+import { fetchViaResidentialProxy, nextBotUserAgent, CHROME_UA, type ProxyFetchResponse } from './residentialProxy.ts';
 import {
   normalizeLinkedInCompanyUrl,
   parseBatchJobsHtml,
@@ -8,6 +8,33 @@ import {
 } from '../../shared/jobHtmlParser.ts';
 import { calculateAccuratePostedDate } from '../../shared/dateUtils.ts';
 import { classifyJobWithDecisions } from './openaiDecisions.ts';
+import { scanCompanyRosterServer } from './leadOcean.ts';
+
+async function fetchWithProxyRetry(
+  url: string,
+  headers: Record<string, string>
+): Promise<ProxyFetchResponse> {
+  try {
+    const first = await fetchViaResidentialProxy(url, headers);
+    if (first.status >= 200 && first.status < 400) return first;
+    if (first.status === 404) return first;
+  } catch {
+    // Transient socket/proxy error -> retry on fresh rotating IP
+  }
+
+  await new Promise((r) => setTimeout(r, 1200));
+  return await fetchViaResidentialProxy(url, headers);
+}
+
+function isSoft404Html(html: string): boolean {
+  if (!html) return false;
+  return (
+    html.includes('404 - Page not found') ||
+    html.includes('Page not found') ||
+    html.includes('Profile Not Found') ||
+    html.includes("This page doesn't exist")
+  );
+}
 
 export async function hydrateAndClassifyJobOnServer(job: {
   id: string;
@@ -19,7 +46,7 @@ export async function hydrateAndClassifyJobOnServer(job: {
   const supabase = getServiceSupabase();
   try {
     const detailUrl = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${job.linkedin_job_id}`;
-    const res = await fetchViaResidentialProxy(detailUrl, { 'User-Agent': CHROME_UA });
+    const res = await fetchWithProxyRetry(detailUrl, { 'User-Agent': CHROME_UA });
     if (res.status !== 200 || !res.body) return false;
 
     const detail = parseJobDetailHtml(res.body, {
@@ -78,7 +105,7 @@ export async function hydrateAndClassifyJobOnServer(job: {
 async function resolveCompanyLinkedinViaBing(name: string, domain?: string | null): Promise<string | null> {
   const q = domain ? `site:linkedin.com/company "${domain}" OR "${name}"` : `site:linkedin.com/company "${name}"`;
   try {
-    const res = await fetchViaResidentialProxy(`https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en`, {
+    const res = await fetchWithProxyRetry(`https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en`, {
       'User-Agent': CHROME_UA
     });
     const m = res.body.match(/https:\/\/(?:www\.)?linkedin\.com\/company\/[a-zA-Z0-9\-_%]+/i);
@@ -89,8 +116,9 @@ async function resolveCompanyLinkedinViaBing(name: string, domain?: string | nul
 }
 
 /**
- * Enriches a single company's LinkedIn numeric ID & metadata, runs baseline job scan
- * (all open roles: <24h, 1w, 30d, >30d), hydrates & classifies them, and marks active_pool.
+ * Enriches a single company's LinkedIn numeric ID & metadata (with V1 auto-retry & 404 blacklisting),
+ * runs baseline job scan across all buckets, hydrates & classifies jobs,
+ * AND automatically fetches LeadOcean employee roster whenever open jobs are found.
  */
 export async function enrichCompanyServer(
   companyId: string
@@ -127,19 +155,38 @@ export async function enrichCompanyServer(
     }
 
     let numericId = comp.linkedin_company_id && comp.linkedin_company_id.length >= 4 ? comp.linkedin_company_id : '';
-    let metaPatch: Record<string, any> = {};
+    const metaPatch: Record<string, any> = {};
 
-    const profileRes = await fetchViaResidentialProxy(liUrl, { 'User-Agent': nextBotUserAgent() });
-    if (profileRes.status === 200 && profileRes.body) {
-      const parsedMeta = parseCompanyHtml(profileRes.body, liUrl);
-      if (parsedMeta.linkedin_company_id) numericId = parsedMeta.linkedin_company_id;
-      if (parsedMeta.name && (!comp.name || comp.name === 'Unnamed Company')) metaPatch.name = parsedMeta.name;
-      if (parsedMeta.logo_url) metaPatch.logo_url = parsedMeta.logo_url;
-      if (parsedMeta.industry) metaPatch.industry = parsedMeta.industry;
-      if (parsedMeta.headquarters) metaPatch.headquarters = parsedMeta.headquarters;
-      if (parsedMeta.description) metaPatch.description = parsedMeta.description;
-      if (parsedMeta.linkedin_headcount) metaPatch.linkedin_headcount = parsedMeta.linkedin_headcount;
-      if (parsedMeta.employee_range && !comp.employee_range) metaPatch.employee_range = parsedMeta.employee_range;
+    if (!numericId || !comp.logo_url || !comp.linkedin_headcount) {
+      const profileRes = await fetchWithProxyRetry(liUrl, { 'User-Agent': nextBotUserAgent() });
+
+      if (profileRes.status === 404 || isSoft404Html(profileRes.body)) {
+        const errMsg = 'Non-existent or deleted profile (404)';
+        await supabase
+          .from('master_companies')
+          .update({ status: 'blacklisted', error_message: errMsg, updated_at: new Date().toISOString() })
+          .eq('id', comp.id);
+        return { success: false, jobsFound: 0, error: errMsg };
+      }
+
+      if (profileRes.status === 200 && profileRes.body) {
+        const parsedMeta = parseCompanyHtml(profileRes.body, liUrl);
+        if (parsedMeta.linkedin_company_id) numericId = parsedMeta.linkedin_company_id;
+        if (parsedMeta.name && (!comp.name || comp.name === 'Unnamed Company')) metaPatch.name = parsedMeta.name;
+        if (parsedMeta.logo_url) metaPatch.logo_url = parsedMeta.logo_url;
+        if (parsedMeta.industry) metaPatch.industry = parsedMeta.industry;
+        if (parsedMeta.headquarters) metaPatch.headquarters = parsedMeta.headquarters;
+        if (parsedMeta.description) metaPatch.description = parsedMeta.description;
+        if (parsedMeta.linkedin_headcount) metaPatch.linkedin_headcount = parsedMeta.linkedin_headcount;
+        if (parsedMeta.employee_range && !comp.employee_range) metaPatch.employee_range = parsedMeta.employee_range;
+      } else if (!numericId) {
+        const errMsg = `LinkedIn profile HTTP ${profileRes.status}`;
+        await supabase
+          .from('master_companies')
+          .update({ status: 'failed', error_message: errMsg, updated_at: new Date().toISOString() })
+          .eq('id', comp.id);
+        return { success: false, jobsFound: 0, error: errMsg };
+      }
     }
 
     if (!numericId) {
@@ -154,20 +201,20 @@ export async function enrichCompanyServer(
           ...metaPatch,
           linkedin_url: liUrl,
           status: 'failed',
-          error_message: `Could not extract LinkedIn numeric Company ID (HTTP ${profileRes.status})`,
+          error_message: 'Could not extract numeric LinkedIn Company ID',
           updated_at: new Date().toISOString()
         })
         .eq('id', comp.id);
-      return { success: false, jobsFound: 0, error: 'LinkedIn numeric ID not found' };
+      return { success: false, jobsFound: 0, error: 'Could not extract numeric LinkedIn Company ID' };
     }
 
-    // Baseline full open job scan (first 3 pages = up to 30 active jobs across all buckets)
+    // Baseline full open job scan (up to 3 pages / 30 active jobs across all buckets)
     const parsedJobs: ReturnType<typeof parseBatchJobsHtml> = [];
     const seenJobIds = new Set<string>();
     for (let page = 0; page < 3; page++) {
       const jobsUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericId}&sortBy=DD&start=${page * 10}`;
-      const jobsRes = await fetchViaResidentialProxy(jobsUrl, { 'User-Agent': CHROME_UA });
-      if (jobsRes.status !== 200 || !jobsRes.body) break;
+      const jobsRes = await fetchWithProxyRetry(jobsUrl, { 'User-Agent': CHROME_UA }).catch(() => null);
+      if (!jobsRes || jobsRes.status !== 200 || !jobsRes.body) break;
       const items = parseBatchJobsHtml(jobsRes.body);
       if (items.length === 0) break;
       for (const item of items) {
@@ -197,11 +244,9 @@ export async function enrichCompanyServer(
         .upsert(rows, { onConflict: 'linkedin_job_id' })
         .select('id, linkedin_job_id, title, company_name, location, description');
 
-      // Hydrate & classify up to 10 baseline jobs synchronously; queue any remainder
       const toHydrate = (insertedJobs || []).filter((j) => !j.description);
-      for (const j of toHydrate.slice(0, 10)) {
-        await hydrateAndClassifyJobOnServer(j);
-      }
+      await Promise.all(toHydrate.slice(0, 10).map((j) => hydrateAndClassifyJobOnServer(j)));
+
       if (toHydrate.length > 10) {
         await supabase.from('background_jobs').insert(
           toHydrate.slice(10).map((j) => ({
@@ -210,6 +255,14 @@ export async function enrichCompanyServer(
             status: 'queued',
             priority: 6
           }))
+        );
+      }
+
+      // Automatic Employee Roster Fetch: as soon as open jobs are found, pull LeadOcean roster
+      // (protected by all 4 anti-double-spend locks & 7-day 0-contact cooldown)
+      if (!comp.contacts_scanned_at) {
+        scanCompanyRosterServer(comp.id, { clientId: null }).catch((e: any) =>
+          console.warn(`[EnrichmentEngine] Auto-roster failed for ${comp.name}:`, e?.message)
         );
       }
     }
