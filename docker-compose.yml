@@ -1,0 +1,45 @@
+name: souroneye
+
+services:
+  api:
+    build:
+      context: .
+      target: server
+    image: souroneye-api
+    command: npx tsx server/api.ts
+    env_file: .env
+    restart: unless-stopped
+    expose:
+      - "4000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  worker:
+    build:
+      context: .
+      target: server
+    image: souroneye-worker
+    command: npx tsx server/worker.ts
+    env_file: .env
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      target: web
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
+    image: souroneye-web
+    restart: unless-stopped
+    ports:
+      # Exposed on port 8081 for live testing via http://76.13.183.79:8081
+      # (Completely separate from V1 on 127.0.0.1:8080)
+      - "0.0.0.0:8081:80"
+    depends_on:
+      api:
+        condition: service_healthy
