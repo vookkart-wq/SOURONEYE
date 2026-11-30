@@ -13,20 +13,27 @@ import { scanCompanyRosterServer } from './leadOcean.ts';
 async function fetchWithProxyRetry(
   url: string,
   headers: Record<string, string>,
-  maxAttempts = 3
+  maxAttempts = 3,
+  options: { retryEmptyStub?: boolean } = {}
 ): Promise<ProxyFetchResponse> {
   let lastRes: ProxyFetchResponse = { status: 0, body: '', headers: {} };
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // Rotate residential IP on retries by bypassing keep-alive socket pooling
+    const forceFresh = attempt > 1;
     try {
-      const res = await fetchViaResidentialProxy(url, headers);
+      const res = await fetchViaResidentialProxy(url, headers, undefined, 5, forceFresh);
       lastRes = res;
-      if (res.status >= 200 && res.status < 400) return res;
       if (res.status === 404) return res;
+      if (res.status >= 200 && res.status < 400) {
+        const body = res.body || '';
+        const isTinyStub = options.retryEmptyStub && body.trim().length < 200 && !body.includes('base-search-card');
+        if (!isTinyStub) return res;
+      }
     } catch {
       // Transient proxy/socket blip -> retry on fresh rotating IP
     }
     if (attempt < maxAttempts) {
-      await new Promise((r) => setTimeout(r, 900 * attempt + Math.floor(Math.random() * 500)));
+      await new Promise((r) => setTimeout(r, 700 * attempt + Math.floor(Math.random() * 500)));
     }
   }
   return lastRes;
@@ -245,12 +252,17 @@ export async function enrichCompanyServer(
       return { success: false, jobsFound: 0, error: 'Could not extract numeric LinkedIn Company ID' };
     }
 
-    // Baseline full open job scan (up to 3 pages / 30 active jobs across all buckets)
+    // Baseline full open job scan (Worldwide geoId=92000000, up to 3 pages / 30 active jobs across all buckets)
     const parsedJobs: ReturnType<typeof parseBatchJobsHtml> = [];
     const seenJobIds = new Set<string>();
     for (let page = 0; page < 3; page++) {
-      const jobsUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericId}&sortBy=DD&start=${page * 10}`;
-      const jobsRes = await fetchWithProxyRetry(jobsUrl, { 'User-Agent': CHROME_UA }, 2);
+      const jobsUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericId}&geoId=92000000&sortBy=DD&start=${page * 10}`;
+      const jobsRes = await fetchWithProxyRetry(
+        jobsUrl,
+        { 'User-Agent': CHROME_UA },
+        4,
+        { retryEmptyStub: true }
+      );
       if (jobsRes.status !== 200 || !jobsRes.body) break;
       const items = parseBatchJobsHtml(jobsRes.body);
       if (items.length === 0) break;

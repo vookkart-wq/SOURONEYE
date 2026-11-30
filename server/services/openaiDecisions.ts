@@ -2,49 +2,21 @@ import https from 'https';
 import { getServerEnv } from '../env.ts';
 import { getServiceSupabase } from '../db.ts';
 import { cleanJobDescriptionForAi } from '../../shared/jobHtmlParser.ts';
+import {
+  SENIORITY_OPTIONS,
+  EMPLOYMENT_TYPE_OPTIONS,
+  WORKPLACE_OPTIONS,
+  DEPARTMENT_OPTIONS,
+  COUNTRY_REGION_OPTIONS
+} from '../../shared/classificationOptions.ts';
 
-export const SENIORITY_OPTIONS = [
-  'Internship',
-  'Entry level',
-  'Associate',
-  'Mid-Senior level',
-  'Director',
-  'Executive',
-  'Not Applicable'
-] as const;
-
-export const EMPLOYMENT_TYPE_OPTIONS = [
-  'Full-time',
-  'Part-time',
-  'Contract',
-  'Temporary',
-  'Internship',
-  'Volunteer',
-  'Other'
-] as const;
-
-export const WORKPLACE_OPTIONS = ['On-site', 'Hybrid', 'Remote'] as const;
-
-export const DEPARTMENT_OPTIONS = [
-  'Sales & BD',
-  'Engineering & IT',
-  'Marketing',
-  'Product',
-  'Operations',
-  'Human Resources',
-  'Finance & Legal',
-  'Other'
-] as const;
-
-export const COUNTRY_REGION_OPTIONS = [
-  'United States',
-  'United Kingdom',
-  'Canada',
-  'European Union',
-  'India',
-  'Australia / NZ',
-  'Other / Global'
-] as const;
+export {
+  SENIORITY_OPTIONS,
+  EMPLOYMENT_TYPE_OPTIONS,
+  WORKPLACE_OPTIONS,
+  DEPARTMENT_OPTIONS,
+  COUNTRY_REGION_OPTIONS
+};
 
 export interface JobClassificationOutput {
   seniority_level: string | null;

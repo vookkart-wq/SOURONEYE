@@ -1,15 +1,21 @@
 import React, { useState } from 'react';
 import {
   Briefcase,
+  Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Download,
   FileText,
+  Filter,
+  FolderOpen,
   Loader2,
   MapPin,
   Search,
-  Users
+  Users,
+  X,
+  Zap
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
@@ -49,12 +55,12 @@ interface RadarJobTableProps {
   onExportQueued: () => void;
 }
 
-const BUCKETS: Array<{ id: RadarBucket; label: string }> = [
-  { id: 'today', label: '< 24 Hours' },
-  { id: 'week', label: 'Past Week' },
-  { id: 'month', label: 'Past Month' },
-  { id: 'older', label: 'Stalled (>30d)' },
-  { id: 'all', label: 'All Requisitions' }
+const BUCKETS: Array<{ id: RadarBucket; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'today', label: '< 24 Hours', icon: Zap },
+  { id: 'week', label: 'Past Week', icon: Calendar },
+  { id: 'month', label: 'Past Month', icon: Calendar },
+  { id: 'older', label: 'Stalled (>30d)', icon: Clock },
+  { id: 'all', label: 'All Requisitions', icon: FolderOpen }
 ];
 
 export const RadarJobTable: React.FC<RadarJobTableProps> = ({
@@ -83,6 +89,7 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectingAllMatching, setSelectingAllMatching] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [isMobileFilterOpen, setIsMobileFilterOpen] = useState(false);
 
   const toggleRow = (id: string) => {
     setSelectedIds((prev) => {
@@ -158,170 +165,210 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const allPageSelected = jobs.length > 0 && jobs.every((j) => selectedIds.has(j.id));
 
+  const activeFilterDot =
+    filters.workplaceTypes.length +
+      filters.seniorityLevels.length +
+      filters.employmentTypes.length +
+      filters.departments.length +
+      filters.countryRegions.length >
+      0 || Boolean(filters.locationQuery.trim());
+
   return (
-    <div className="flex flex-col lg:flex-row gap-5">
+    <div className="flex flex-col lg:flex-row gap-5 items-start">
       <JobFilterSidebar
         filters={filters}
         facets={facets}
         onChange={onFiltersChange}
         onReset={onResetFilters}
+        totalFilteredJobs={totalCount}
+        isOpenMobile={isMobileFilterOpen}
+        onCloseMobile={() => setIsMobileFilterOpen(false)}
       />
 
-      <div className="flex-1 min-w-0 space-y-4">
-        {/* Bucket Tabs & Search */}
-        <div className="bg-white rounded-2xl border border-amber-200/80 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1.5">
-              {BUCKETS.map((b) => {
-                const active = bucket === b.id;
-                const count = bucketCounts[b.id] ?? 0;
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => onSelectBucket(b.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer ${
-                      active
-                        ? 'btn-amber-primary'
-                        : 'bg-amber-50/70 text-slate-700 border border-amber-200/70 hover:bg-amber-100/70'
+      {/* Main Unified Table Container (V1 Card + Typography) */}
+      <div className="flex-1 min-w-0 w-full bg-white rounded-2xl border border-amber-200/80 shadow-xs overflow-hidden">
+        {/* Bucket Segmented Pills & Search Bar */}
+        <div className="p-4 border-b border-amber-200/80 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="apple-segmented overflow-x-auto">
+            {BUCKETS.map((b) => {
+              const Icon = b.icon;
+              const active = bucket === b.id;
+              const count = bucketCounts[b.id] ?? 0;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => onSelectBucket(b.id)}
+                  className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#D97706] text-white shadow-xs'
+                      : 'text-[#64748B] hover:text-[#1E293B] hover:bg-slate-200/50'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{b.label}</span>
+                  <span
+                    className={`ml-1 px-1.5 py-0.2 text-[10px] font-mono font-bold rounded-full ${
+                      active ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#64748B]'
                     }`}
                   >
-                    <span>{b.label}</span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
-                        active ? 'bg-white/20 text-white' : 'bg-white text-amber-800'
-                      }`}
-                    >
-                      {count.toLocaleString()}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                    {count.toLocaleString()}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-            <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="flex items-center gap-2.5 w-full md:w-auto">
+            <button
+              type="button"
+              onClick={() => setIsMobileFilterOpen(true)}
+              className="lg:hidden flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#F8FAFC] border border-amber-200/80 text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0 shadow-2xs"
+            >
+              <Filter className="w-3.5 h-3.5 text-[#D97706]" />
+              <span>Filters</span>
+              {activeFilterDot && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
+            </button>
+
+            <div className="relative w-full md:w-72">
+              <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-2.5" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search title, company, location…"
-                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-amber-500"
+                placeholder="Search role, company, or location..."
+                className="w-full pl-9 pr-8 py-2 text-xs bg-[#F8FAFC] border border-amber-200/80 rounded-xl focus:outline-none focus:border-[#D97706] focus:bg-white transition-all text-[#1E293B] placeholder:text-[#94A3B8] font-medium"
               />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-amber-700 hover:bg-amber-100/50 rounded-full transition-colors cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
-
-          {/* Selection Action Bar */}
-          {selectedIds.size > 0 && (
-            <div className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3 text-xs font-semibold text-amber-950">
-                <span>{selectedIds.size.toLocaleString()} jobs selected</span>
-                {totalCount > jobs.length && selectedIds.size < totalCount && (
-                  <button
-                    type="button"
-                    onClick={handleSelectAllMatching}
-                    disabled={selectingAllMatching}
-                    className="text-amber-700 underline cursor-pointer"
-                  >
-                    {selectingAllMatching ? 'Selecting…' : `Select all ${totalCount.toLocaleString()} matching`}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds(new Set())}
-                  className="text-slate-500 hover:text-slate-800 cursor-pointer"
-                >
-                  Clear
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                {isSuperAdmin && (
-                  <button
-                    type="button"
-                    onClick={handleFindPeople}
-                    className="px-3 py-1.5 rounded-lg btn-amber-soft text-xs flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    Find People
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  disabled={exporting}
-                  className="px-3 py-1.5 rounded-lg btn-amber-primary text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                  Export CSV
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
-        {/* Data Table */}
-        <div className="bg-white rounded-2xl border border-amber-200/80 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-amber-50/50 border-b border-amber-100 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                  <th className="py-3 px-4 w-10">
-                    <input
-                      type="checkbox"
-                      checked={allPageSelected}
-                      onChange={toggleVisiblePage}
-                      className="rounded border-amber-300 text-amber-600 focus:ring-amber-500"
-                    />
-                  </th>
-                  <th className="py-3 px-3">Company</th>
-                  <th className="py-3 px-3">Requisition Title</th>
-                  <th className="py-3 px-3">Workplace / Location</th>
-                  <th className="py-3 px-3">Posted Window</th>
-                  <th className="py-3 px-4 text-right">Bridge</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {loading ? (
-                  Array.from({ length: 6 }).map((_, idx) => (
-                    <tr key={idx} className="animate-pulse">
-                      <td colSpan={6} className="py-4 px-4">
-                        <div className="h-5 bg-slate-100 rounded w-full" />
-                      </td>
-                    </tr>
-                  ))
-                ) : jobs.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-16 text-center space-y-3">
-                      <Briefcase className="w-8 h-8 text-amber-400 mx-auto" />
-                      <div className="text-sm font-semibold text-slate-700">
-                        No requisitions match your active filters in this time window.
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onResetFilters}
-                        className="px-3.5 py-1.5 rounded-lg btn-amber-soft text-xs cursor-pointer"
-                      >
-                        Clear all filters
-                      </button>
+        {/* Selection Action Bar */}
+        {selectedIds.size > 0 && (
+          <div className="px-5 py-2.5 bg-[#FFFBEB] border-b border-[#FDE68A] flex flex-wrap items-center justify-between gap-3 text-xs text-[#D97706]">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center space-x-2">
+                <CheckCircle2 className="w-4 h-4 text-[#D97706]" />
+                <span className="font-semibold">{selectedIds.size.toLocaleString()} requisitions selected</span>
+              </div>
+              {totalCount > jobs.length && selectedIds.size < totalCount && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllMatching}
+                  disabled={selectingAllMatching}
+                  className="font-bold underline text-[#B45309] hover:text-amber-900 cursor-pointer"
+                >
+                  {selectingAllMatching ? 'Selecting…' : `Select all ${totalCount.toLocaleString()} matching requisitions`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="hover:underline font-semibold text-[#B45309] cursor-pointer"
+              >
+                Clear selection
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={handleFindPeople}
+                  className="px-3 py-1.5 rounded-lg btn-amber-soft text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Find People
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={exporting}
+                className="px-3.5 py-1.5 rounded-lg bg-[#D97706] hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"
+              >
+                {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                Export CSV
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Requisitions Table */}
+        <div className="overflow-x-auto min-h-[380px]">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-amber-200/80 bg-[#F8FAFC] text-[10px] font-mono uppercase tracking-wider text-[#64748B] font-bold">
+                <th className="py-3 pl-4 pr-2 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allPageSelected}
+                    onChange={toggleVisiblePage}
+                    className="rounded border-amber-300/80 text-[#D97706] focus:ring-[#D97706] cursor-pointer"
+                  />
+                </th>
+                <th className="py-3 px-3">Company</th>
+                <th className="py-3 px-3">Requisition Title</th>
+                <th className="py-3 px-3">Workplace / Location</th>
+                <th className="py-3 px-3">Posted Window</th>
+                <th className="py-3 pr-4 pl-3 text-right">Bridge</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-amber-100/60 text-xs text-[#1E293B]">
+              {loading ? (
+                Array.from({ length: 6 }).map((_, idx) => (
+                  <tr key={idx} className="animate-pulse">
+                    <td colSpan={6} className="py-4 px-4">
+                      <div className="h-5 bg-slate-100 rounded w-full" />
                     </td>
                   </tr>
-                ) : (
-                  jobs.map((job) => (
+                ))
+              ) : jobs.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-16 text-center space-y-3">
+                    <Briefcase className="w-8 h-8 text-amber-400 mx-auto" />
+                    <div className="text-sm font-semibold text-[#1E293B]">
+                      No requisitions match your active filters in this time window.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onResetFilters}
+                      className="px-3.5 py-1.5 rounded-lg btn-amber-soft text-xs cursor-pointer"
+                    >
+                      Clear all filters
+                    </button>
+                  </td>
+                </tr>
+              ) : (
+                jobs.map((job) => {
+                  const isSelected = selectedIds.has(job.id);
+                  return (
                     <tr
                       key={job.id}
-                      className="hover:bg-amber-50/35 transition-colors cursor-pointer"
+                      className={`hover:bg-[#F8FAFC] transition-colors cursor-pointer ${
+                        isSelected ? 'bg-[#FFFBEB]/60' : ''
+                      }`}
                       onClick={() => onOpenJobDetails(job)}
                     >
-                      <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
+                      <td className="py-3 pl-4 pr-2" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
-                          checked={selectedIds.has(job.id)}
+                          checked={isSelected}
                           onChange={() => toggleRow(job.id)}
-                          className="rounded border-amber-300 text-amber-600 focus:ring-amber-500"
+                          className="rounded border-amber-300/80 text-[#D97706] focus:ring-[#D97706] cursor-pointer"
                         />
                       </td>
                       <td className="py-3 px-3">
-                        <div className="flex items-center gap-2.5 min-w-[160px]">
+                        <div className="flex items-center space-x-2.5 min-w-[160px]">
                           <CompanyLogo
                             logoUrl={job.company_logo}
                             domain={job.company_domain}
@@ -329,98 +376,103 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
                             size="sm"
                           />
                           <div className="min-w-0">
-                            <div className="font-semibold text-slate-900 truncate max-w-[170px]">
+                            <div className="font-semibold text-[#1E293B] truncate max-w-[170px]">
                               {job.company_name}
                             </div>
                             {job.company_domain && (
-                              <div className="text-[11px] text-slate-400 truncate">{job.company_domain}</div>
+                              <div className="text-[10px] text-[#64748B] font-mono truncate">
+                                {job.company_domain}
+                              </div>
                             )}
                           </div>
                         </div>
                       </td>
                       <td className="py-3 px-3">
-                        <div className="font-semibold text-slate-900 hover:text-amber-700 max-w-[300px]">
+                        <div className="font-semibold text-[#1E293B] text-xs leading-snug max-w-[320px]">
                           {job.title}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
                           {job.workplace_type && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200/80 text-[10px] font-medium text-slate-700">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200/80">
                               {job.workplace_type}
                             </span>
                           )}
                           {job.seniority_level && job.seniority_level !== 'Not Applicable' && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200/80 text-[10px] font-medium text-slate-700">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200/80">
                               {job.seniority_level}
                             </span>
                           )}
                           {job.department && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-50/80 border border-amber-200/80 text-[10px] font-medium text-amber-900">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200/80">
                               {job.department}
                             </span>
                           )}
                           {job.employment_type && job.employment_type !== 'Full-time' && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200/80 text-[10px] font-medium text-slate-600">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200/80">
                               {job.employment_type}
                             </span>
                           )}
                         </div>
                       </td>
                       <td className="py-3 px-3">
-                        <div className="text-slate-700 flex items-center gap-1 max-w-[210px] truncate">
-                          <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
-                          <span className="truncate">{job.location || 'Unspecified'}</span>
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap text-[11px] text-slate-600">
-                        <span className="inline-flex items-center gap-1 font-mono">
-                          <Clock className="w-3 h-3 text-slate-400" />
-                          {formatRelativeTime(job.posted_date, job.posted_date_relative)}
+                        <span className="text-[#64748B] flex items-center space-x-1 text-[11px] truncate max-w-[220px]">
+                          <MapPin className="w-3 h-3 text-[#94A3B8] shrink-0" />
+                          <span className="truncate">{job.location || 'Worldwide'}</span>
                         </span>
                       </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center space-x-1.5">
+                          <Clock className="w-3.5 h-3.5 text-[#64748B]" />
+                          <span className="font-medium text-[#1E293B] text-xs font-mono">
+                            {formatRelativeTime(job.posted_date, job.posted_date_relative)}
+                          </span>
+                        </div>
+                      </td>
                       <td
-                        className="py-3 px-4 text-right whitespace-nowrap"
+                        className="py-3 pr-4 pl-3 text-right whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
                           type="button"
                           onClick={() => onOpenHiringTeam(job)}
-                          className="px-3 py-1.5 rounded-lg btn-amber-primary text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg transition-all shadow-xs cursor-pointer hover:shadow-sm"
                         >
                           <FileText className="w-3.5 h-3.5" />
-                          Find detail
+                          <span>Find detail</span>
                         </button>
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
 
-          {/* Pagination */}
-          <div className="px-4 py-3 border-t border-amber-100 flex items-center justify-between text-xs text-slate-600">
-            <span>
-              Showing page <strong className="font-mono">{page}</strong> of{' '}
-              <strong className="font-mono">{totalPages}</strong> ({totalCount.toLocaleString()} roles)
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => onPageChange(page - 1)}
-                className="p-1.5 rounded-lg border border-slate-200 disabled:opacity-40 hover:bg-amber-50 cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => onPageChange(page + 1)}
-                className="p-1.5 rounded-lg border border-slate-200 disabled:opacity-40 hover:bg-amber-50 cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
+        {/* Pagination Footer */}
+        <div className="p-4 border-t border-amber-200/80 bg-[#F8FAFC] flex items-center justify-between text-xs text-[#64748B]">
+          <span>
+            Showing page <strong className="text-[#1E293B] font-mono">{page}</strong> of{' '}
+            <strong className="text-[#1E293B] font-mono">{totalPages}</strong> (
+            <strong className="text-[#1E293B] font-mono">{totalCount.toLocaleString()}</strong> requisitions)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => onPageChange(page - 1)}
+              className="p-1.5 rounded-lg border border-amber-200/80 bg-white disabled:opacity-40 hover:bg-amber-50 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => onPageChange(page + 1)}
+              className="p-1.5 rounded-lg border border-amber-200/80 bg-white disabled:opacity-40 hover:bg-amber-50 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </div>

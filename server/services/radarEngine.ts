@@ -61,7 +61,19 @@ async function scanBatchIds(numericIds: string[], maxPages = 5): Promise<{ jobs:
 
   for (let p = 0; p < maxPages; p++) {
     const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericIds.join(',')}&geoId=92000000&f_TPR=r86400&sortBy=DD&start=${p * pageSize}`;
-    const res = await fetchViaResidentialProxy(url, { 'User-Agent': CHROME_UA });
+    let res = { status: 0, body: '' };
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const fetched = await fetchViaResidentialProxy(url, { 'User-Agent': CHROME_UA }, undefined, 5, attempt > 1);
+        res = fetched;
+        if (fetched.status === 200 && (fetched.body.includes('base-search-card') || fetched.body.trim().length > 400)) {
+          break;
+        }
+      } catch {
+        // retry on fresh IP
+      }
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 700 * attempt));
+    }
     if (res.status !== 200 || !res.body) break;
     const pageJobs = parseBatchJobsHtml(res.body);
     if (pageJobs.length === 0) break;

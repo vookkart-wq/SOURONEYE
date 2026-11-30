@@ -1,5 +1,6 @@
 import https from 'https';
 import http from 'http';
+import zlib from 'zlib';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { getServerEnv } from '../env.ts';
 
@@ -22,7 +23,11 @@ export function nextBotUserAgent(): string {
 }
 
 const agentCache = new Map<string, HttpsProxyAgent<string>>();
-function getProxyAgent(proxyUrl: string): HttpsProxyAgent<string> {
+function getProxyAgent(proxyUrl: string, forceFreshConnection = false): HttpsProxyAgent<string> {
+  // DataImpulse rotates residential exit IPs on fresh TCP tunnels; un-pooled agent guarantees a new IP on retries
+  if (forceFreshConnection) {
+    return new HttpsProxyAgent(proxyUrl, { keepAlive: false });
+  }
   let agent = agentCache.get(proxyUrl);
   if (!agent) {
     agent = new HttpsProxyAgent(proxyUrl, {
@@ -51,11 +56,24 @@ export interface ProxyFetchResponse {
   headers: Record<string, string | string[] | undefined>;
 }
 
+function decodeBody(buffer: Buffer, contentEncoding: string | undefined): string {
+  const enc = (contentEncoding || '').toLowerCase();
+  try {
+    if (enc === 'gzip') return zlib.gunzipSync(buffer).toString('utf-8');
+    if (enc === 'deflate') return zlib.inflateSync(buffer).toString('utf-8');
+    if (enc === 'br') return zlib.brotliDecompressSync(buffer).toString('utf-8');
+  } catch {
+    // Fall back to raw UTF-8 if compressed framing is partial
+  }
+  return buffer.toString('utf-8');
+}
+
 export async function fetchViaResidentialProxy(
   targetUrl: string,
   customHeaders: Record<string, string> = {},
   overrideProxyUrl?: string,
-  redirectsLeft = 5
+  redirectsLeft = 5,
+  forceFreshConnection = false
 ): Promise<ProxyFetchResponse> {
   const parsed = new URL(targetUrl);
   if (!isAllowedProxyHost(parsed.hostname)) {
@@ -63,7 +81,7 @@ export async function fetchViaResidentialProxy(
   }
 
   const proxyUrl = overrideProxyUrl || getServerEnv().DATAIMPULSE_PROXY;
-  const agent = getProxyAgent(proxyUrl);
+  const agent = getProxyAgent(proxyUrl, forceFreshConnection);
   const lib = parsed.protocol === 'https:' ? https : http;
 
   return new Promise((resolve, reject) => {
@@ -80,6 +98,8 @@ export async function fetchViaResidentialProxy(
           'User-Agent': CHROME_UA,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9',
+          'Accept-Encoding': 'gzip, deflate, br',
+          ...(forceFreshConnection ? { Connection: 'close' } : {}),
           ...customHeaders
         }
       },
@@ -89,7 +109,7 @@ export async function fetchViaResidentialProxy(
         if (status >= 300 && status < 400 && location && redirectsLeft > 0) {
           res.resume();
           const nextUrl = new URL(location, targetUrl).toString();
-          fetchViaResidentialProxy(nextUrl, customHeaders, proxyUrl, redirectsLeft - 1)
+          fetchViaResidentialProxy(nextUrl, customHeaders, proxyUrl, redirectsLeft - 1, forceFreshConnection)
             .then(resolve)
             .catch(reject);
           return;
@@ -98,9 +118,11 @@ export async function fetchViaResidentialProxy(
         const chunks: Buffer[] = [];
         res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
         res.on('end', () => {
+          const buffer = Buffer.concat(chunks);
+          const enc = typeof res.headers['content-encoding'] === 'string' ? res.headers['content-encoding'] : undefined;
           resolve({
             status,
-            body: Buffer.concat(chunks).toString('utf-8'),
+            body: decodeBody(buffer, enc),
             headers: res.headers as Record<string, string | string[] | undefined>
           });
         });
