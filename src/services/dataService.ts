@@ -4,7 +4,6 @@ import type {
   Client,
   JobFacetCounts,
   JobFilterState,
-  LinkedInPost,
   MasterCompany,
   MasterJob,
   Person,
@@ -439,12 +438,25 @@ export async function fetchPeopleList(params: {
 export async function fetchCompanyPeople(companyId: string): Promise<Person[]> {
   const { data, error } = await supabase
     .from('people')
-    .select('*')
+    .select(
+      '*, master_companies(name, domain, logo_url, employee_range, industry, headquarters, description, linkedin_headcount, linkedin_url)'
+    )
     .eq('company_id', companyId)
     .order('created_at', { ascending: false })
     .limit(1000);
   if (error) return [];
-  return (data || []) as Person[];
+  return (data || []).map((row: any) => ({
+    ...row,
+    company_name: row.master_companies?.name,
+    company_domain: row.master_companies?.domain,
+    company_logo: row.master_companies?.logo_url,
+    company_employee_range: row.master_companies?.employee_range,
+    company_industry: row.master_companies?.industry,
+    company_headquarters: row.master_companies?.headquarters,
+    company_description: row.master_companies?.description,
+    company_linkedin_headcount: row.master_companies?.linkedin_headcount,
+    company_linkedin_url: row.master_companies?.linkedin_url
+  })) as Person[];
 }
 
 export async function scanCompanyRoster(companyId: string, clientId?: string | null, forceRefresh = false) {
@@ -499,16 +511,6 @@ export async function unlockPersonToPipeline(
     method: 'POST',
     body: JSON.stringify({ clientId, stage, source })
   });
-}
-
-export async function fetchPersonLinkedInPosts(personId: string, refresh = false) {
-  return apiJson<{ success: boolean; fromCache: boolean; count: number; posts: LinkedInPost[]; error?: string }>(
-    '/api/people/linkedin-posts',
-    {
-      method: 'POST',
-      body: JSON.stringify({ personId, refresh })
-    }
-  );
 }
 
 // ── Pipeline CRM ─────────────────────────────────────────────────────────────

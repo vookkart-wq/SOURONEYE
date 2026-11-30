@@ -1,7 +1,7 @@
 import { apiFetch, apiJson } from './apiClient';
 import { supabase } from '@/lib/supabase';
 import { hydrateJobOnServer } from './dataService';
-import type { AiTargetContactsResult, HiringTeamMember, LinkedInPost, MasterJob, Person } from '@shared/types';
+import type { AiTargetContactsResult, HiringTeamMember, MasterJob, Person } from '@shared/types';
 import {
   getMaxBackupsForCompanySize,
   rankHiringTeamDeterministic,
@@ -333,36 +333,4 @@ ${rosterLines}
 
   const fallback = rankHiringTeamDeterministic(activeJob, roster, maxMembers);
   return { members: fallback, usedAi: false, aiError: 'AI returned no matching person IDs' };
-}
-
-export async function generatePersonalisationHooks(params: {
-  jobTitle: string;
-  jobDescription?: string;
-  companyName: string;
-  companyIndustry?: string;
-  companyHeadcount?: number;
-  contactName: string;
-  contactTitle: string;
-  posts?: LinkedInPost[];
-  portal?: AiPortalType;
-}): Promise<Array<{ category: 'urgency' | 'company' | 'leadership' | 'solution'; content: string }>> {
-  const res = await callServerAiChat({
-    portal: params.portal || 'openai',
-    model: 'gpt-6-luna',
-    jsonMode: true,
-    systemPrompt:
-      'Generate 4 sharp 1-2 sentence B2B recruitment outreach hooks in JSON: { "hooks": [ { "category": "urgency"|"company"|"leadership"|"solution", "content": string } ] }.',
-    userPrompt: JSON.stringify({
-      jobTitle: params.jobTitle,
-      jobDescription: (params.jobDescription || '').slice(0, 1400),
-      companyName: params.companyName,
-      companyIndustry: params.companyIndustry,
-      companyHeadcount: params.companyHeadcount,
-      contactName: params.contactName,
-      contactTitle: params.contactTitle,
-      recentPosts: (params.posts || []).slice(0, 2).map((p) => p.text.slice(0, 200))
-    })
-  });
-  const parsed = JSON.parse(res.content.replace(/```json/gi, '').replace(/```/g, '').trim());
-  return Array.isArray(parsed.hooks) ? parsed.hooks : [];
 }
