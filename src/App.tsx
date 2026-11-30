@@ -20,7 +20,6 @@ import {
   fetchExportsList,
   fetchJobFacetCounts,
   fetchJobsList,
-  fetchPipelineCount,
   fetchRadarBucketCounts,
   fetchRadarMetrics
 } from './services/dataService';
@@ -45,12 +44,6 @@ const CompanyPoolTable = lazy(() =>
 );
 const PeopleDirectoryTable = lazy(() =>
   import('./components/PeopleDirectoryTable').then((m) => ({ default: m.PeopleDirectoryTable }))
-);
-const OutreachStudioView = lazy(() =>
-  import('./components/OutreachStudioView').then((m) => ({ default: m.OutreachStudioView }))
-);
-const PipelineBoard = lazy(() =>
-  import('./components/PipelineBoard').then((m) => ({ default: m.PipelineBoard }))
 );
 const DownloadsView = lazy(() =>
   import('./components/DownloadsView').then((m) => ({ default: m.DownloadsView }))
@@ -143,10 +136,6 @@ export default function App() {
   });
 
   const [peopleBridgeDomains, setPeopleBridgeDomains] = useState<string[]>([]);
-  const [outreachJobId, setOutreachJobId] = useState<string | null>(initialParams.get('jobId'));
-  const [outreachPersonId, setOutreachPersonId] = useState<string | null>(initialParams.get('personId'));
-
-  const [pipelineCount, setPipelineCount] = useState(0);
   const [pendingExportsCount, setPendingExportsCount] = useState(0);
   const [pendingQueueCount, setPendingQueueCount] = useState(0);
   const [settingsTab] = useState<SettingsTab>('general');
@@ -201,7 +190,6 @@ export default function App() {
     fetchRadarMetrics(selectedClientId)
       .then(setMetrics)
       .finally(() => setMetricsLoading(false));
-    fetchPipelineCount(selectedClientId).then(setPipelineCount).catch(() => {});
     fetchExportsList(selectedClientId)
       .then((res) => setPendingExportsCount((res.exports || []).filter((e) => e.status === 'processing').length))
       .catch(() => {});
@@ -269,15 +257,6 @@ export default function App() {
   const isSuperAdmin = currentUser.role === 'super_admin';
   const viewMode: 'admin' | 'client' = isSuperAdmin && !selectedClientId ? 'admin' : 'client';
 
-  const handleOpenOutreach = (jobId: string | null, personId?: string) => {
-    setOutreachJobId(jobId);
-    setOutreachPersonId(personId || null);
-    setDrawerJob(null);
-    setHiringTeamJob(null);
-    setDossierState(null);
-    setActiveTab('outreach');
-  };
-
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex">
       <Toaster position="top-right" richColors />
@@ -295,7 +274,6 @@ export default function App() {
         onOpenBatchRadar={() => setRadarModalOpen(true)}
         onOpenEnrichment={() => setEnrichmentModalOpen(true)}
         freshJobsToday={metrics?.jobsToday ?? 0}
-        pipelineCount={pipelineCount}
         pendingExportsCount={pendingExportsCount}
         pendingQueueCount={pendingQueueCount}
         viewMode={viewMode}
@@ -398,11 +376,6 @@ export default function App() {
               selectedClientId={selectedClientId}
               isSuperAdmin={isSuperAdmin}
               onOpenJobDetails={(j) => setDrawerJob(j)}
-              onOpenHiringTeam={(j) => {
-                setHiringTeamInitialTab('hiring_team');
-                setHiringTeamJob(j);
-              }}
-              onOpenOutreach={(jobId) => handleOpenOutreach(jobId)}
               onFindPeopleDomains={(domains) => {
                 setPeopleBridgeDomains(domains);
                 setActiveTab('people');
@@ -459,25 +432,6 @@ export default function App() {
                 selectedClientId={selectedClientId}
                 initialDomains={peopleBridgeDomains}
                 onOpenDossier={(person) => setDossierState({ person })}
-                onPipelineUpdated={loadMetricsAndCounts}
-              />
-            )}
-
-            {activeTab === 'outreach' && (
-              <OutreachStudioView
-                selectedClientId={selectedClientId}
-                initialJobId={outreachJobId}
-                initialPersonId={outreachPersonId}
-                onPipelineUpdated={loadMetricsAndCounts}
-              />
-            )}
-
-            {activeTab === 'pipeline' && (
-              <PipelineBoard
-                selectedClientId={selectedClientId}
-                onOpenDossier={(person) => setDossierState({ person })}
-                onOpenOutreach={handleOpenOutreach}
-                onCountChange={loadMetricsAndCounts}
               />
             )}
 
@@ -515,7 +469,6 @@ export default function App() {
           setHiringTeamInitialTab('hiring_team');
           setHiringTeamJob(j);
         }}
-        onOpenOutreach={(jobId, personId) => handleOpenOutreach(jobId, personId)}
         onJobUpdated={(updated) => {
           setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
         }}
@@ -527,8 +480,6 @@ export default function App() {
         selectedClientId={selectedClientId}
         onClose={() => setHiringTeamJob(null)}
         onOpenDossier={(person, job) => setDossierState({ person, job })}
-        onOpenOutreach={(jobId, personId) => handleOpenOutreach(jobId, personId)}
-        onPipelineUpdated={loadMetricsAndCounts}
       />
 
       <PersonDossierDrawer
@@ -539,8 +490,6 @@ export default function App() {
         onPersonUpdated={(updated) =>
           setDossierState((prev) => (prev ? { ...prev, person: updated } : null))
         }
-        onOpenOutreach={(jobId, personId) => handleOpenOutreach(jobId, personId)}
-        onPipelineUpdated={loadMetricsAndCounts}
       />
 
       {/* Modals */}

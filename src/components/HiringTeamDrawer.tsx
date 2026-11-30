@@ -8,7 +8,6 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  UserPlus,
   Users,
   X
 } from 'lucide-react';
@@ -17,7 +16,6 @@ import type { HiringTeamMember, MasterJob, Person } from '@shared/types';
 import {
   fetchCompanyPeople,
   scanCompanyRoster,
-  unlockPersonToPipeline,
   verifyPersonEmail
 } from '@/services/dataService';
 import { rankHiringTeam } from '@/services/aiService';
@@ -30,8 +28,6 @@ interface HiringTeamDrawerProps {
   selectedClientId: string | null;
   onClose: () => void;
   onOpenDossier: (person: Person, job?: MasterJob) => void;
-  onOpenOutreach: (jobId: string, personId: string) => void;
-  onPipelineUpdated: () => void;
 }
 
 type DrawerTab = 'hiring_team' | 'all_contacts';
@@ -79,9 +75,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
   initialTab = 'hiring_team',
   selectedClientId,
   onClose,
-  onOpenDossier,
-  onOpenOutreach,
-  onPipelineUpdated
+  onOpenDossier
 }) => {
   const isCompanyRosterOnly = Boolean(job?.linkedin_job_id?.startsWith('company-'));
   const [activeTab, setActiveTab] = useState<DrawerTab>(isCompanyRosterOnly ? 'all_contacts' : initialTab);
@@ -92,6 +86,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
   const [rescanningRoster, setRescanningRoster] = useState(false);
   const [busyPersonId, setBusyPersonId] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState('');
+  const [aiMeta, setAiMeta] = useState<{ usedAi: boolean; label: string; error?: string } | null>(null);
   const [drawerSearch, setDrawerSearch] = useState('');
   const [selectedSeniority, setSelectedSeniority] = useState<string>('all');
 
@@ -103,6 +98,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
     setSelectedSeniority('all');
     setMembers([]);
     setRoster([]);
+    setAiMeta(null);
 
     let cancelled = false;
 
@@ -133,7 +129,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
         }
 
         setLoadingAi(true);
-        setStatusNote('Matching Hiring Manager & Backup Decision-Makers…');
+        setStatusNote(`Running OpenAI strategist across ${people.length} roster contacts…`);
         const ranked = await rankHiringTeam(
           job,
           people,
@@ -143,6 +139,11 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
         );
         if (!cancelled) {
           setMembers(ranked.members);
+          setAiMeta({
+            usedAi: ranked.usedAi,
+            label: ranked.usedAi ? `AI (${ranked.modelUsed || 'gpt-4o-mini'})` : 'Heuristic Fallback',
+            error: ranked.aiError
+          });
           setStatusNote('');
         }
       } catch (err: any) {
@@ -205,7 +206,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
     try {
       const res = await verifyPersonEmail(person.id, selectedClientId, {
         allowSafeCatchAll: true,
-        unlockToPipeline: Boolean(selectedClientId)
+        unlockToPipeline: false
       });
       if (res.verifiedEmail) {
         updatePersonLocally(person.id, {
@@ -213,7 +214,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
           email_status: res.emailStatus
         });
         toast.success(`Verified: ${res.verifiedEmail}`);
-        onPipelineUpdated();
       } else {
         updatePersonLocally(person.id, { email_status: res.emailStatus });
         toast.info(`Email status: ${res.emailStatus}`);
@@ -225,26 +225,10 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
     }
   };
 
-  const handleUnlock = async (person: Person, source: 'hiring_team' | 'directory') => {
-    if (!selectedClientId) {
-      toast.error('Select a client workspace in the sidebar to add leads to Pipeline.');
-      return;
-    }
-    setBusyPersonId(person.id);
-    try {
-      await unlockPersonToPipeline(person.id, selectedClientId, 'new_lead', source);
-      toast.success(`${person.full_name} added to Pipeline`);
-      onPipelineUpdated();
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to add to pipeline');
-    } finally {
-      setBusyPersonId(null);
-    }
-  };
-
   const handleReanalyzeAi = async () => {
     if (roster.length === 0 || isCompanyRosterOnly) return;
     setLoadingAi(true);
+    setStatusNote(`Running OpenAI strategist across ${roster.length} roster contacts…`);
     try {
       const ranked = await rankHiringTeam(
         job,
@@ -254,11 +238,21 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
         true
       );
       setMembers(ranked.members);
-      toast.success(`AI selected ${ranked.members.length} recommended decision-makers`);
+      setAiMeta({
+        usedAi: ranked.usedAi,
+        label: ranked.usedAi ? `AI (${ranked.modelUsed || 'gpt-4o-mini'})` : 'Heuristic Fallback',
+        error: ranked.aiError
+      });
+      if (ranked.usedAi) {
+        toast.success(`AI selected ${ranked.members.length} recommended decision-makers`);
+      } else {
+        toast.warning(ranked.aiError || 'AI unavailable — showed heuristic match');
+      }
     } catch (err: any) {
       toast.error(err?.message || 'AI re-analysis failed');
     } finally {
       setLoadingAi(false);
+      setStatusNote('');
     }
   };
 
@@ -276,7 +270,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
     }
   };
 
-  const renderPersonActions = (person: Person, source: 'hiring_team' | 'directory') => (
+  const renderPersonActions = (person: Person) => (
     <div className="flex flex-wrap items-center gap-2 pt-1">
       {person.work_email ? (
         <button
@@ -309,32 +303,11 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
 
       <button
         type="button"
-        disabled={busyPersonId === person.id}
-        onClick={() => handleUnlock(person, source)}
-        className="px-3 py-1.5 rounded-lg btn-amber-soft text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-      >
-        <UserPlus className="w-3.5 h-3.5" />
-        Add to Pipeline
-      </button>
-
-      <button
-        type="button"
         onClick={() => onOpenDossier(person, isCompanyRosterOnly ? undefined : job)}
-        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-amber-300 text-xs cursor-pointer"
+        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-amber-300 text-xs font-medium cursor-pointer"
       >
-        Dossier
+        View Dossier
       </button>
-
-      {!isCompanyRosterOnly && (
-        <button
-          type="button"
-          onClick={() => onOpenOutreach(job.id, person.id)}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-amber-300 text-xs flex items-center gap-1.5 cursor-pointer"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-          Pitch
-        </button>
-      )}
     </div>
   );
 
@@ -412,16 +385,30 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
           </div>
 
           {activeTab === 'hiring_team' && !isCompanyRosterOnly && roster.length > 0 && (
-            <button
-              type="button"
-              disabled={loadingAi}
-              onClick={handleReanalyzeAi}
-              className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white text-amber-800 hover:bg-amber-50 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              title="Re-run AI decision-maker matching across full roster"
-            >
-              <RefreshCw className={`w-3 h-3 ${loadingAi ? 'animate-spin' : ''}`} />
-              Re-analyze
-            </button>
+            <div className="flex items-center gap-2">
+              {aiMeta && (
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-mono ${
+                    aiMeta.usedAi
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-amber-100 text-amber-800 border border-amber-200'
+                  }`}
+                  title={aiMeta.error || aiMeta.label}
+                >
+                  {aiMeta.label}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={loadingAi}
+                onClick={handleReanalyzeAi}
+                className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white text-amber-800 hover:bg-amber-50 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                title="Re-run AI decision-maker matching across full roster"
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingAi ? 'animate-spin' : ''}`} />
+                Re-analyze
+              </button>
+            </div>
           )}
 
           {activeTab === 'all_contacts' && (
@@ -555,7 +542,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
                     </div>
                   )}
 
-                  {renderPersonActions(m.person, 'hiring_team')}
+                  {renderPersonActions(m.person)}
                 </div>
               ))
             )
@@ -606,7 +593,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
                   )}
                 </div>
 
-                {renderPersonActions(person, 'directory')}
+                {renderPersonActions(person)}
               </div>
             ))
           )}

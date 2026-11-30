@@ -1,54 +1,74 @@
 import { Router } from 'express';
-import { createProxyMiddleware } from 'http-proxy-middleware';
 import { getServerEnv } from '../env.ts';
 
 export function buildProxiesRouter(): Router {
   const env = getServerEnv();
   const router = Router();
 
-  const createBearerProxy = (prefix: string, target: string, serverKey?: string) =>
-    createProxyMiddleware({
-      target,
-      changeOrigin: true,
-      secure: true,
-      pathRewrite: { [`^/api${prefix}`]: '' },
-      proxyTimeout: 120_000,
-      timeout: 120_000,
-      on: {
-        proxyReq: (proxyReq, req: any) => {
-          const clientAuth = req.headers['authorization'];
-          const hasClientKey =
-            typeof clientAuth === 'string' &&
-            clientAuth.trim().length > 7 &&
-            !clientAuth.includes('undefined') &&
-            !clientAuth.includes('null');
-
-          if (!hasClientKey && serverKey) {
-            proxyReq.setHeader('authorization', `Bearer ${serverKey}`);
-          }
-          if (prefix === '/openrouter') {
-            proxyReq.setHeader('http-referer', env.PUBLIC_APP_URL || 'https://souronai.com');
-            proxyReq.setHeader('x-title', 'Souron Eye');
-          }
-          if (prefix.startsWith('/bitdeer')) {
-            proxyReq.removeHeader('origin');
-            proxyReq.removeHeader('referer');
-            const rawKey = hasClientKey ? clientAuth.replace(/^Bearer\s+/i, '').trim() : serverKey;
-            if (rawKey) {
-              proxyReq.setHeader('authorization', `Bearer ${rawKey}`);
-              proxyReq.setHeader('x-api-key', rawKey);
-            }
-          }
+  const createAiForwarder = (
+    targetBase: string,
+    serverKey?: string,
+    extraHeaders: (key: string) => Record<string, string> = () => ({})
+  ) => {
+    return async (req: any, res: any) => {
+      try {
+        // Explicit custom header wins if supplied; NEVER forward user's Supabase JWT to AI providers
+        const customKey = typeof req.headers['x-provider-api-key'] === 'string'
+          ? req.headers['x-provider-api-key'].trim()
+          : '';
+        const effectiveKey = customKey || serverKey || '';
+        if (!effectiveKey) {
+          res.status(400).json({ error: `API key not configured on server for ${targetBase}` });
+          return;
         }
-      }
-    });
 
-  router.use('/openai', createBearerProxy('/openai', 'https://api.openai.com', env.OPENAI_API_KEY));
-  router.use('/deepseek', createBearerProxy('/deepseek', 'https://api.deepseek.com', env.DEEPSEEK_API_KEY));
-  router.use('/openrouter', createBearerProxy('/openrouter', 'https://openrouter.ai/api/v1', env.OPENROUTER_API_KEY));
-  router.use('/bitdeer-inference', createBearerProxy('/bitdeer-inference', 'https://api-inference.bitdeer.ai', env.BITDEER_API_KEY));
-  router.use('/bitdeer', createBearerProxy('/bitdeer', 'https://api-inference.bitdeer.ai', env.BITDEER_API_KEY));
-  router.use('/deepinfra', createBearerProxy('/deepinfra', 'https://api.deepinfra.com', env.DEEPINFRA_API_KEY));
+        const upstreamUrl = `${targetBase}${req.url}`;
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${effectiveKey}`,
+          ...extraHeaders(effectiveKey)
+        };
+
+        const init: RequestInit = { method: req.method, headers };
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          init.body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
+        }
+
+        const upstream = await fetch(upstreamUrl, init);
+        const text = await upstream.text();
+        res
+          .status(upstream.status)
+          .setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json')
+          .send(text);
+      } catch (err: any) {
+        res.status(502).json({ error: err?.message || `AI proxy error (${targetBase})` });
+      }
+    };
+  };
+
+  router.use('/openai', createAiForwarder('https://api.openai.com', env.OPENAI_API_KEY));
+  router.use('/deepseek', createAiForwarder('https://api.deepseek.com', env.DEEPSEEK_API_KEY));
+  router.use(
+    '/openrouter',
+    createAiForwarder('https://openrouter.ai/api/v1', env.OPENROUTER_API_KEY, () => ({
+      'HTTP-Referer': env.PUBLIC_APP_URL || 'https://souronai.com',
+      'X-Title': 'Souron Eye'
+    }))
+  );
+  router.use(
+    '/bitdeer-inference',
+    createAiForwarder('https://api-inference.bitdeer.ai', env.BITDEER_API_KEY, (k) => ({
+      'x-api-key': k
+    }))
+  );
+  router.use(
+    '/bitdeer',
+    createAiForwarder('https://api-inference.bitdeer.ai', env.BITDEER_API_KEY, (k) => ({
+      'x-api-key': k
+    }))
+  );
+  router.use('/deepinfra', createAiForwarder('https://api.deepinfra.com', env.DEEPINFRA_API_KEY));
 
   // LeadOcean reverse proxy (x-api-key server injection)
   router.use('/leadocean', async (req, res) => {

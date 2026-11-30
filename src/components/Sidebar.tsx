@@ -8,13 +8,11 @@ import {
   Coins,
   FolderDown,
   Globe,
-  Kanban,
   LayoutDashboard,
   Loader2,
   Lock,
   LogOut,
   Settings,
-  Sparkles,
   TrendingUp,
   UploadCloud,
   Users
@@ -27,8 +25,6 @@ export type ActiveTab =
   | 'top_hiring'
   | 'companies'
   | 'people'
-  | 'outreach'
-  | 'pipeline'
   | 'downloads'
   | 'ledger'
   | 'settings';
@@ -43,7 +39,6 @@ interface SidebarProps {
   onOpenBatchRadar: () => void;
   onOpenEnrichment: () => void;
   freshJobsToday?: number;
-  pipelineCount?: number;
   pendingExportsCount?: number;
   pendingQueueCount?: number;
   viewMode: 'admin' | 'client';
@@ -62,7 +57,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenBatchRadar,
   onOpenEnrichment,
   freshJobsToday = 0,
-  pipelineCount = 0,
   pendingExportsCount = 0,
   pendingQueueCount = 0,
   viewMode,
@@ -96,13 +90,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Decision Makers',
       icon: <Users className="w-4 h-4 shrink-0" />,
       hidden: !isSuperAdmin
-    },
-    { id: 'outreach', label: 'Outreach Studio', icon: <Sparkles className="w-4 h-4 shrink-0" /> },
-    {
-      id: 'pipeline',
-      label: 'Pipeline',
-      icon: <Kanban className="w-4 h-4 shrink-0" />,
-      badge: pipelineCount > 0 ? pipelineCount : undefined
     },
     {
       id: 'downloads',

@@ -49,8 +49,6 @@ interface RadarJobTableProps {
   selectedClientId: string | null;
   isSuperAdmin: boolean;
   onOpenJobDetails: (job: MasterJob) => void;
-  onOpenHiringTeam: (job: MasterJob) => void;
-  onOpenOutreach?: (jobId: string) => void;
   onFindPeopleDomains: (domains: string[]) => void;
   onExportQueued: () => void;
 }
@@ -82,7 +80,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
   selectedClientId,
   isSuperAdmin,
   onOpenJobDetails,
-  onOpenHiringTeam,
   onFindPeopleDomains,
   onExportQueued
 }) => {
@@ -434,8 +431,9 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
                       >
                         <button
                           type="button"
-                          onClick={() => onOpenHiringTeam(job)}
+                          onClick={() => onOpenJobDetails(job)}
                           className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#D97706] hover:bg-amber-700 rounded-lg transition-all shadow-xs cursor-pointer hover:shadow-sm"
+                          title="View full job description & hiring team"
                         >
                           <FileText className="w-3.5 h-3.5" />
                           <span>Find detail</span>

@@ -11,7 +11,6 @@ import {
   Phone,
   RefreshCw,
   Sparkles,
-  UserPlus,
   X
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -19,7 +18,6 @@ import type { LinkedInPost, MasterJob, Person } from '@shared/types';
 import {
   enrichSinglePerson,
   fetchPersonLinkedInPosts,
-  unlockPersonToPipeline,
   verifyPersonEmail
 } from '@/services/dataService';
 import { generatePersonalisationHooks } from '@/services/aiService';
@@ -31,8 +29,6 @@ interface PersonDossierDrawerProps {
   selectedClientId: string | null;
   onClose: () => void;
   onPersonUpdated: (updated: Person) => void;
-  onOpenOutreach: (jobId: string | null, personId: string) => void;
-  onPipelineUpdated: () => void;
 }
 
 export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
@@ -40,9 +36,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
   contextJob,
   selectedClientId,
   onClose,
-  onPersonUpdated,
-  onOpenOutreach,
-  onPipelineUpdated
+  onPersonUpdated
 }) => {
   const [curr, setCurr] = useState<Person | null>(person);
   const [posts, setPosts] = useState<LinkedInPost[]>([]);
@@ -90,7 +84,6 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
         const merged = { ...curr, ...res.person };
         setCurr(merged);
         onPersonUpdated(merged);
-        onPipelineUpdated();
         toast.success('Full dossier & contact unlocked via LeadOcean');
       }
     } catch (err: any) {
@@ -105,13 +98,12 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
     try {
       const res = await verifyPersonEmail(curr.id, selectedClientId, {
         allowSafeCatchAll: true,
-        unlockToPipeline: Boolean(selectedClientId)
+        unlockToPipeline: false
       });
       if (res.verifiedEmail) {
         const merged = { ...curr, work_email: res.verifiedEmail, email_status: res.emailStatus };
         setCurr(merged);
         onPersonUpdated(merged);
-        onPipelineUpdated();
         toast.success(`Verified email: ${res.verifiedEmail}`);
       } else {
         toast.info(`Verification result: ${res.emailStatus}`);
@@ -141,20 +133,6 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
       toast.error(err?.message || 'Failed to generate hooks');
     } finally {
       setGeneratingHooks(false);
-    }
-  };
-
-  const handleAddToPipeline = async () => {
-    if (!selectedClientId) {
-      toast.error('Select a client workspace first.');
-      return;
-    }
-    try {
-      await unlockPersonToPipeline(curr.id, selectedClientId, 'new_lead', 'dossier');
-      toast.success(`${curr.full_name} added to Pipeline`);
-      onPipelineUpdated();
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to add to pipeline');
     }
   };
 
@@ -200,24 +178,6 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
           >
             {enriching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
             LeadOcean Deep Enrich
-          </button>
-
-          <button
-            type="button"
-            onClick={handleAddToPipeline}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 flex items-center gap-1.5 cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            Pipeline
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenOutreach(contextJob?.id || null, curr.id)}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 flex items-center gap-1.5 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-            Outreach Studio
           </button>
 
           {curr.linkedin_url && (

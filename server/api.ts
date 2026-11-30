@@ -18,15 +18,8 @@ const env = getServerEnv();
 export const app = express();
 app.disable('x-powered-by');
 
-// Parse JSON bodies for internal API routes (skip streaming proxy paths so http-proxy-middleware receives raw body)
-app.use((req, res, next) => {
-  const skipPrefixes = ['/api/openai', '/api/deepseek', '/api/openrouter', '/api/bitdeer', '/api/deepinfra'];
-  if (skipPrefixes.some((p) => req.path.startsWith(p))) {
-    next();
-    return;
-  }
-  express.json({ limit: '15mb' })(req, res, next);
-});
+// Parse JSON bodies for API routes
+app.use(express.json({ limit: '15mb' }));
 
 // ─── Public routes ───────────────────────────────────────────────────────────
 app.get('/api/health', (_req, res) => {

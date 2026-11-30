@@ -5,7 +5,6 @@ import {
   Loader2,
   MapPin,
   RefreshCw,
-  Sparkles,
   Users,
   X
 } from 'lucide-react';
@@ -19,7 +18,6 @@ interface JobDetailsDrawerProps {
   job: MasterJob | null;
   onClose: () => void;
   onOpenHiringTeam: (job: MasterJob) => void;
-  onOpenOutreach: (jobId: string, personId?: string) => void;
   onJobUpdated?: (job: MasterJob) => void;
 }
 
@@ -27,7 +25,6 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
   job,
   onClose,
   onOpenHiringTeam,
-  onOpenOutreach,
   onJobUpdated
 }) => {
   const [currentJob, setCurrentJob] = useState<MasterJob | null>(job);
@@ -108,18 +105,10 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
           <button
             type="button"
             onClick={() => onOpenHiringTeam(currentJob)}
-            className="px-3.5 py-2 rounded-xl btn-amber-primary text-xs flex items-center gap-1.5 cursor-pointer"
+            className="px-3.5 py-2 rounded-xl btn-amber-primary text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Users className="w-3.5 h-3.5" />
-            Find Hiring Team
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenOutreach(currentJob.id)}
-            className="px-3.5 py-2 rounded-xl btn-amber-soft text-xs flex items-center gap-1.5 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Draft Outreach
+            Find Hiring Team &amp; Roster
           </button>
           <button
             type="button"

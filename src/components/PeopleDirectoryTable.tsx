@@ -19,14 +19,12 @@ interface PeopleDirectoryTableProps {
   selectedClientId: string | null;
   initialDomains: string[];
   onOpenDossier: (person: Person) => void;
-  onPipelineUpdated: () => void;
 }
 
 export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
   selectedClientId,
   initialDomains,
-  onOpenDossier,
-  onPipelineUpdated
+  onOpenDossier
 }) => {
   const [people, setPeople] = useState<Person[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -77,7 +75,7 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
     try {
       const res = await verifyPersonEmail(person.id, selectedClientId, {
         allowSafeCatchAll: true,
-        unlockToPipeline: Boolean(selectedClientId)
+        unlockToPipeline: false
       });
       if (res.verifiedEmail) {
         setPeople((prev) =>
@@ -86,7 +84,6 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
           )
         );
         toast.success(`Verified: ${res.verifiedEmail}`);
-        onPipelineUpdated();
       } else {
         toast.info(`Email status: ${res.emailStatus}`);
       }

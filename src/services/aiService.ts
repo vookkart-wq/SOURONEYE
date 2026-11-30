@@ -114,7 +114,7 @@ export async function rankHiringTeam(
   companyHeadcount?: number | null,
   companyEmployeeRange?: string | null,
   forceRefresh = false
-): Promise<{ members: HiringTeamMember[]; usedAi: boolean }> {
+): Promise<{ members: HiringTeamMember[]; usedAi: boolean; modelUsed?: string; aiError?: string }> {
   const byIdAll = new Map(roster.map((p) => [p.id, p]));
 
   // Reuse cached AI selection on master_jobs unless forceRefresh requested
@@ -124,6 +124,7 @@ export async function rankHiringTeam(
     if (cachedList.length > 0) {
       return {
         usedAi: true,
+        modelUsed: job.ai_target_contacts.model_used || 'gpt-4o-mini (cached)',
         members: cachedList.map((c, idx) => ({
           person: byIdAll.get(c.person_id)!,
           rank: idx + 1,
@@ -250,64 +251,16 @@ ${rosterLines}
         })
       }).catch(() => {});
 
-      return { members, usedAi: true };
+      return { members, usedAi: true, modelUsed: aiRes.model };
     }
-  } catch (err) {
-    console.warn('[rankHiringTeam] Falling back to deterministic heuristic:', err);
+  } catch (err: any) {
+    console.warn('[rankHiringTeam] AI call failed, falling back to heuristic:', err);
+    const fallback = rankHiringTeamDeterministic(job, roster, maxMembers);
+    return { members: fallback, usedAi: false, aiError: err?.message || 'AI request failed' };
   }
 
   const fallback = rankHiringTeamDeterministic(job, roster, maxMembers);
-  return { members: fallback, usedAi: false };
-}
-
-export type PitchStrategy = 'executive_peer' | 'talent_partner' | 'candidate_intro' | 'concise_inmail';
-export type PitchTone = 'direct_executive' | 'consultative' | 'concise';
-
-export async function generateOutreachPitch(params: {
-  jobTitle: string;
-  jobLocation?: string;
-  jobDescription?: string;
-  companyName: string;
-  contactName: string;
-  contactTitle: string;
-  posts?: LinkedInPost[];
-  strategy: PitchStrategy;
-  tone: PitchTone;
-  candidateTeaser?: { title: string; yearsExperience: string; skills: string; pastBackground?: string };
-  portal?: AiPortalType;
-  model?: string;
-}): Promise<{ subjectLines: string[]; body: string; followUp: string }> {
-  const postContext = (params.posts || [])
-    .slice(0, 3)
-    .map((p) => `- (${p.timeAgo || 'recent'}) ${p.text.slice(0, 220)}`)
-    .join('\n');
-
-  const res = await callServerAiChat({
-    portal: params.portal || 'openai',
-    model: params.model,
-    jsonMode: true,
-    systemPrompt:
-      'You are an elite B2B executive recruitment copywriter. Write concise, non-generic cold outreach for a recruitment agency owner pitching a hiring decision-maker on an active role. Avoid fluff ("hope this finds you well"). Return valid JSON: { "subjectLines": string[3], "body": string, "followUp": string }.',
-    userPrompt: JSON.stringify({
-      strategy: params.strategy,
-      tone: params.tone,
-      target: { name: params.contactName, title: params.contactTitle, company: params.companyName },
-      role: {
-        title: params.jobTitle,
-        location: params.jobLocation || '',
-        descriptionExcerpt: (params.jobDescription || '').slice(0, 1500)
-      },
-      recentLinkedInActivity: postContext || 'None available',
-      candidateTeaser: params.candidateTeaser || null
-    })
-  });
-
-  const parsed = JSON.parse(res.content);
-  return {
-    subjectLines: Array.isArray(parsed.subjectLines) ? parsed.subjectLines : [`Re: ${params.jobTitle} at ${params.companyName}`],
-    body: parsed.body || '',
-    followUp: parsed.followUp || ''
-  };
+  return { members: fallback, usedAi: false, aiError: 'AI returned no matching person IDs' };
 }
 
 export async function generatePersonalisationHooks(params: {
