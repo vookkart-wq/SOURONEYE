@@ -8,7 +8,8 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
-  Search
+  Search,
+  Users
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiJson } from '@/services/apiClient';
@@ -20,6 +21,7 @@ interface CompanyPoolTableProps {
   selectedClientId: string | null;
   isSuperAdmin: boolean;
   onRefreshMetrics?: () => void;
+  onOpenCompanyRoster?: (company: MasterCompany) => void;
 }
 
 const STATUS_BADGES: Record<string, string> = {
@@ -33,7 +35,8 @@ const STATUS_BADGES: Record<string, string> = {
 export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
   selectedClientId,
   isSuperAdmin,
-  onRefreshMetrics
+  onRefreshMetrics,
+  onOpenCompanyRoster
 }) => {
   const [companies, setCompanies] = useState<MasterCompany[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -217,7 +220,18 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="py-3 px-3 font-mono text-slate-700">{c.contacts_count ?? 0}</td>
+                    <td className="py-3 px-3 font-mono text-slate-700">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCompanyRoster?.(c)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/80 text-[11px] font-semibold cursor-pointer"
+                        title="View full extracted employee roster"
+                      >
+                        <Users className="w-3 h-3 text-amber-700" />
+                        <span>{c.contacts_count ?? 0}</span>
+                        <span>Roster</span>
+                      </button>
+                    </td>
                     {isSuperAdmin && (
                       <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
                         <button

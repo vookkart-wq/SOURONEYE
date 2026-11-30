@@ -68,7 +68,7 @@ export function matchMaskedPerson(existing: any, candidates: any[]): any | null 
 async function fetchLeadOceanSearch(
   apiKey: string,
   filter: Record<string, any>,
-  maxRecords = 300
+  maxRecords = 1000
 ): Promise<any[]> {
   const results: any[] = [];
   let cursor: string | undefined;

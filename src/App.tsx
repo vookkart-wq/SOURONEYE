@@ -154,6 +154,7 @@ export default function App() {
   // Drawers & Modals
   const [drawerJob, setDrawerJob] = useState<MasterJob | null>(null);
   const [hiringTeamJob, setHiringTeamJob] = useState<MasterJob | null>(null);
+  const [hiringTeamInitialTab, setHiringTeamInitialTab] = useState<'hiring_team' | 'all_contacts'>('hiring_team');
   const [dossierState, setDossierState] = useState<{ person: Person; job?: MasterJob } | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [enrichmentModalOpen, setEnrichmentModalOpen] = useState(false);
@@ -397,7 +398,10 @@ export default function App() {
               selectedClientId={selectedClientId}
               isSuperAdmin={isSuperAdmin}
               onOpenJobDetails={(j) => setDrawerJob(j)}
-              onOpenHiringTeam={(j) => setHiringTeamJob(j)}
+              onOpenHiringTeam={(j) => {
+                setHiringTeamInitialTab('hiring_team');
+                setHiringTeamJob(j);
+              }}
               onOpenOutreach={(jobId) => handleOpenOutreach(jobId)}
               onFindPeopleDomains={(domains) => {
                 setPeopleBridgeDomains(domains);
@@ -425,6 +429,28 @@ export default function App() {
                 selectedClientId={selectedClientId}
                 isSuperAdmin={isSuperAdmin}
                 onRefreshMetrics={loadMetricsAndCounts}
+                onOpenCompanyRoster={(comp) => {
+                  setHiringTeamInitialTab('all_contacts');
+                  setHiringTeamJob({
+                    id: `company-${comp.id}`,
+                    company_id: comp.id,
+                    linkedin_job_id: `company-${comp.id}`,
+                    title: 'Company Directory',
+                    location: comp.headquarters || '',
+                    workplace_type: 'On-site',
+                    employment_type: 'Full-time',
+                    seniority_level: 'Not Applicable',
+                    department: 'All Departments',
+                    posted_date: comp.created_at,
+                    job_url: comp.linkedin_url || '',
+                    created_at: comp.created_at,
+                    company_name: comp.name,
+                    company_domain: comp.domain ?? undefined,
+                    company_logo: comp.logo_url ?? undefined,
+                    company_employee_range: comp.employee_range ?? undefined,
+                    company_linkedin_headcount: comp.linkedin_headcount ?? undefined
+                  });
+                }}
               />
             )}
 
@@ -486,6 +512,7 @@ export default function App() {
         onClose={() => setDrawerJob(null)}
         onOpenHiringTeam={(j) => {
           setDrawerJob(null);
+          setHiringTeamInitialTab('hiring_team');
           setHiringTeamJob(j);
         }}
         onOpenOutreach={(jobId, personId) => handleOpenOutreach(jobId, personId)}
@@ -496,6 +523,7 @@ export default function App() {
 
       <HiringTeamDrawer
         job={hiringTeamJob}
+        initialTab={hiringTeamInitialTab}
         selectedClientId={selectedClientId}
         onClose={() => setHiringTeamJob(null)}
         onOpenDossier={(person, job) => setDossierState({ person, job })}

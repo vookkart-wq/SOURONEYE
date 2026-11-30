@@ -95,6 +95,8 @@ export interface MasterJob {
   company_name?: string;
   company_domain?: string;
   company_logo?: string;
+  company_employee_range?: string;
+  company_linkedin_headcount?: number;
   linkedin_job_id: string;
   title: string;
   location: string;

@@ -243,8 +243,8 @@ export async function fetchJobsList(params: {
   const to = from + pageSize - 1;
 
   const selectCols = clientId
-    ? '*, master_companies!inner(id, name, domain, logo_url, employee_range, client_tams!inner(client_id))'
-    : '*, master_companies(id, name, domain, logo_url, employee_range)';
+    ? '*, master_companies!inner(id, name, domain, logo_url, employee_range, linkedin_headcount, client_tams!inner(client_id))'
+    : '*, master_companies(id, name, domain, logo_url, employee_range, linkedin_headcount)';
 
   let q = supabase.from('master_jobs').select(selectCols, { count: 'exact' }).eq('status', 'ACTIVE');
   if (clientId) q = q.eq('master_companies.client_tams.client_id', clientId);
@@ -260,7 +260,9 @@ export async function fetchJobsList(params: {
     ...row,
     company_name: row.master_companies?.name || row.company_name,
     company_domain: row.master_companies?.domain || undefined,
-    company_logo: row.master_companies?.logo_url || undefined
+    company_logo: row.master_companies?.logo_url || undefined,
+    company_employee_range: row.master_companies?.employee_range || undefined,
+    company_linkedin_headcount: row.master_companies?.linkedin_headcount || undefined
   }));
 
   return { jobs, totalCount: count || 0 };
@@ -440,7 +442,7 @@ export async function fetchCompanyPeople(companyId: string): Promise<Person[]> {
     .select('*')
     .eq('company_id', companyId)
     .order('created_at', { ascending: false })
-    .limit(150);
+    .limit(1000);
   if (error) return [];
   return (data || []) as Person[];
 }

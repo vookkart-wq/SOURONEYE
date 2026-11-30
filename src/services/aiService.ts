@@ -1,6 +1,10 @@
 import { apiFetch, apiJson } from './apiClient';
 import type { HiringTeamMember, LinkedInPost, MasterJob, Person } from '@shared/types';
-import { getMaxBackupsForCompanySize, rankHiringTeamDeterministic } from '@shared/hiringTeamHeuristics';
+import {
+  getMaxBackupsForCompanySize,
+  rankHiringTeamDeterministic,
+  sanitizeRosterForSourcingPrompt
+} from '@shared/hiringTeamHeuristics';
 
 export type AiPortalType = 'openai' | 'deepseek' | 'openrouter' | 'bitdeer' | 'deepinfra';
 
@@ -68,69 +72,155 @@ export async function callServerAiChat(params: {
   return { content, model, portal };
 }
 
+const V1_SOURCING_SYSTEM_PROMPT = `You are an elite executive headhunter and recruitment search firm strategist.
+Your sole mission is to help a recruitment agency owner win client business by identifying the ECONOMIC BUYER (Hiring Authority) at a target company who has the executive authority and budget to sanction an external recruitment agency to fulfill an open vacancy.
+
+CORE AGENCY RECRUITMENT LOGIC & ROLE AWARENESS:
+- NEVER RECOMMEND PEERS: DO NOT choose employees holding the same or peer job title as the vacancy (e.g. if the vacancy is "Senior Project Manager", NEVER select another "Senior Project Manager").
+- NEVER RECOMMEND UNRELATED DOMAINS: Do not choose sales reps or marketing managers for engineering roles, or engineers for marketing roles.
+- TARGET THE MANAGER 1-TO-2 TIERS ABOVE:
+  1. PRIMARY (Direct Hiring Authority): The department director/VP/manager who directly oversees this role.
+  2. BACKUP #1 (Operational / Executive Signer): The C-suite or senior executive who signs off on department budget (COO, VP Operations, CTO, or Founder/CEO).
+  3. BACKUP #2 (Talent Acquisition Leader): Head of Talent Acquisition, Director of Recruiting, or VP People (only if relevant for larger companies).
+
+HARD EXCLUSIONS — NEVER RECOMMEND:
+- Anyone holding the same or similar individual contributor title as the vacancy being recruited for.
+- Executive Assistants, Chiefs of Staff, or Administrative roles.
+- Junior employees, interns, or unrelated departmental staff.
+
+OUTPUT FORMAT: Strict valid JSON matching this exact structure:
+{
+  "primary": {
+    "person_id": "exact_id_from_roster",
+    "title": "exact title",
+    "location": "location",
+    "reason": "concise 1-2 sentence rationale explaining their authority to sanction an external agency and fulfill this vacancy",
+    "confidence": "high|medium|low"
+  },
+  "backups": [
+    {
+      "person_id": "exact_id_from_roster",
+      "title": "exact title",
+      "location": "location",
+      "reason": "concise 1-2 sentence rationale explaining why this is a valid alternate hiring authority or budget signer",
+      "confidence": "high|medium|low"
+    }
+  ]
+}`;
+
 export async function rankHiringTeam(
   job: MasterJob,
   roster: Person[],
   companyHeadcount?: number | null,
-  companyEmployeeRange?: string | null
+  companyEmployeeRange?: string | null,
+  forceRefresh = false
 ): Promise<{ members: HiringTeamMember[]; usedAi: boolean }> {
+  const byIdAll = new Map(roster.map((p) => [p.id, p]));
+
+  // Reuse cached AI selection on master_jobs unless forceRefresh requested
+  if (!forceRefresh && job.ai_target_contacts?.primary) {
+    const cachedList = [job.ai_target_contacts.primary, ...(job.ai_target_contacts.backups || [])]
+      .filter((c) => c && byIdAll.has(c.person_id));
+    if (cachedList.length > 0) {
+      return {
+        usedAi: true,
+        members: cachedList.map((c, idx) => ({
+          person: byIdAll.get(c.person_id)!,
+          rank: idx + 1,
+          roleCategory: idx === 0 ? 'hiring_manager' : 'department_head',
+          contactType: idx === 0 ? 'Hiring Manager' : 'Senior Decision-Maker',
+          confidence: c.confidence === 'high' ? 'High' : c.confidence === 'low' ? 'Low' : 'Medium',
+          whyThisPerson: c.reason,
+          pitchAngle: `Reach out regarding the ${job.title} mandate`
+        }))
+      };
+    }
+  }
+
   const maxBackups = getMaxBackupsForCompanySize(companyHeadcount, companyEmployeeRange);
   const maxMembers = 1 + maxBackups;
 
-  // Deterministic pre-ranking & strict exclusions (EA, Recruiter, TA, out-of-function)
-  const heuristic = rankHiringTeamDeterministic(job, roster, Math.max(maxMembers * 2, 8));
-  if (heuristic.length === 0) {
+  // Send the FULL sanitized company roster ([id: uuid] Title | Location) + JD to AI (V1 method)
+  const sanitized = sanitizeRosterForSourcingPrompt(roster);
+  const candidatesForPrompt = (sanitized.length > 0 ? sanitized : roster).slice(0, 1000);
+  if (candidatesForPrompt.length === 0) {
     return { members: [], usedAi: false };
   }
 
-  try {
-    const candidates = heuristic.map((h) => ({
-      person_id: h.person.id,
-      name: h.person.full_name,
-      title: h.person.title,
-      location: h.person.location || ''
-    }));
+  const rosterLines = candidatesForPrompt
+    .map((c) => `[id: ${c.id}] Title: ${c.title || 'Team Member'}${c.location ? ` | ${c.location}` : ''}`)
+    .join('\n');
 
+  const sizeRule =
+    maxBackups === 0
+      ? '(Company size is under 20: select ONLY 1 primary hiring authority, leave backups as an empty array [])'
+      : `(Select 1 Primary and up to ${maxBackups} ranked backups based on company size; total up to ${maxMembers} decision-makers)`;
+
+  try {
     const aiRes = await callServerAiChat({
       portal: 'openai',
       model: 'gpt-4o-mini',
       jsonMode: true,
-      systemPrompt:
-        'You are an executive recruitment strategist. Select the single best Hiring Manager (primary) and up to ' +
-        maxBackups +
-        ' backup decision-makers from the provided candidates. Exclude EAs, recruiters, and HR unless the job itself is HR. Return JSON: { "primary_id": string, "backup_ids": string[], "reasons": Record<string, string> }',
-      userPrompt: JSON.stringify({
-        job: {
-          title: job.title,
-          department: job.department,
-          seniority: job.seniority_level,
-          location: job.location,
-          description: (job.description || '').slice(0, 1400)
-        },
-        candidates
-      })
+      systemPrompt: `${V1_SOURCING_SYSTEM_PROMPT}\n\n${sizeRule}`,
+      userPrompt: `JOB TITLE: ${job.title}
+COMPANY: ${job.company_name || 'Target Company'}
+JOB LOCATION: ${job.location || 'Not specified'}
+DEPARTMENT: ${job.department || 'Not specified'}
+SENIORITY: ${job.seniority_level || 'Not specified'}
+WORKPLACE: ${job.workplace_type || 'Not specified'}
+
+JOB DESCRIPTION:
+"""
+${(job.description || '').slice(0, 3500)}
+"""
+
+ANONYMOUS COMPANY ROSTER:
+"""
+${rosterLines}
+"""`
     });
 
     const parsed = JSON.parse(aiRes.content);
-    const byId = new Map(heuristic.map((h) => [h.person.id, h]));
-    const orderedIds = [parsed.primary_id, ...(Array.isArray(parsed.backup_ids) ? parsed.backup_ids : [])].filter(
-      (id): id is string => typeof id === 'string' && byId.has(id)
-    );
+    const picked: Array<{
+      person_id: string;
+      reason?: string;
+      confidence?: string;
+      tier: 'primary' | 'backup';
+    }> = [];
 
-    const uniqueIds = Array.from(new Set(orderedIds)).slice(0, maxMembers);
-    if (uniqueIds.length > 0) {
-      const members: HiringTeamMember[] = uniqueIds.map((id, idx) => {
-        const base = byId.get(id)!;
-        return {
-          ...base,
-          rank: idx + 1,
-          contactType: idx === 0 ? 'Hiring Manager' : 'Senior Decision-Maker',
-          roleCategory: idx === 0 ? 'hiring_manager' : 'department_head',
-          whyThisPerson: parsed.reasons?.[id] || base.whyThisPerson
-        };
+    if (parsed?.primary?.person_id && byIdAll.has(parsed.primary.person_id)) {
+      picked.push({
+        person_id: parsed.primary.person_id,
+        reason: parsed.primary.reason,
+        confidence: parsed.primary.confidence,
+        tier: 'primary'
       });
+    }
+    if (Array.isArray(parsed?.backups)) {
+      for (const b of parsed.backups) {
+        if (b?.person_id && byIdAll.has(b.person_id) && !picked.some((p) => p.person_id === b.person_id)) {
+          picked.push({
+            person_id: b.person_id,
+            reason: b.reason,
+            confidence: b.confidence,
+            tier: 'backup'
+          });
+        }
+      }
+    }
 
-      // Persist AI ranking on master_jobs
+    const finalPicked = picked.slice(0, maxMembers);
+    if (finalPicked.length > 0) {
+      const members: HiringTeamMember[] = finalPicked.map((item, idx) => ({
+        person: byIdAll.get(item.person_id)!,
+        rank: idx + 1,
+        roleCategory: idx === 0 ? 'hiring_manager' : 'department_head',
+        contactType: idx === 0 ? 'Hiring Manager' : 'Senior Decision-Maker',
+        confidence: item.confidence === 'high' ? 'High' : item.confidence === 'low' ? 'Low' : 'Medium',
+        whyThisPerson: item.reason || 'Selected by AI Hiring Authority Strategist',
+        pitchAngle: `Reach out regarding the ${job.title} mandate`
+      }));
+
       await apiFetch(`/api/jobs/${job.id}/target-contacts`, {
         method: 'POST',
         body: JSON.stringify({
@@ -166,7 +256,8 @@ export async function rankHiringTeam(
     console.warn('[rankHiringTeam] Falling back to deterministic heuristic:', err);
   }
 
-  return { members: heuristic.slice(0, maxMembers), usedAi: false };
+  const fallback = rankHiringTeamDeterministic(job, roster, maxMembers);
+  return { members: fallback, usedAi: false };
 }
 
 export type PitchStrategy = 'executive_peer' | 'talent_partner' | 'candidate_intro' | 'concise_inmail';

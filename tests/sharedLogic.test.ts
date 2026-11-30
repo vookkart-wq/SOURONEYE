@@ -159,8 +159,9 @@ describe('hiringTeamHeuristics', () => {
   });
 
   it('caps backup count dynamically by company size', () => {
-    expect(getMaxBackupsForCompanySize(20, '11-50')).toBe(2);
-    expect(getMaxBackupsForCompanySize(120, '51-200')).toBe(3);
-    expect(getMaxBackupsForCompanySize(500, '201-500')).toBe(4);
+    expect(getMaxBackupsForCompanySize(15, '1-10')).toBe(0);
+    expect(getMaxBackupsForCompanySize(40, '11-50')).toBe(1);
+    expect(getMaxBackupsForCompanySize(120, '51-200')).toBe(2);
+    expect(getMaxBackupsForCompanySize(500, '201-500')).toBe(3);
   });
 });

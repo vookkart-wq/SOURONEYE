@@ -1,5 +1,12 @@
 import type { HiringTeamMember, MasterJob, Person } from './types';
 
+/**
+ * Calculates dynamic max backups strictly based on company size (V1 rule):
+ * - < 20 employees: 1 person total (Primary only, 0 backups)
+ * - 20-50 employees: 2 persons total (1 Primary, 1 backup)
+ * - 51-150 employees: 3 persons total (1 Primary, 2 backups)
+ * - > 150 employees: 4 persons total (1 Primary, 3 backups)
+ */
 export function getMaxBackupsForCompanySize(headcount?: number | null, employeeRange?: string | null): number {
   let approx = headcount ?? 0;
   if (!approx && employeeRange) {
@@ -8,9 +15,40 @@ export function getMaxBackupsForCompanySize(headcount?: number | null, employeeR
       approx = parseInt(nums[nums.length - 1], 10) || 0;
     }
   }
-  if (approx > 0 && approx <= 30) return 2;
-  if (approx <= 200) return 3;
-  return 4;
+  if (approx > 0 && approx < 20) return 0;
+  if (approx > 0 && approx <= 50) return 1;
+  if (approx > 0 && approx <= 150) return 2;
+  return 3;
+}
+
+/**
+ * Strips obvious non-decision-makers (EAs, admins, interns, junior TA/HR) before sending
+ * the anonymized company roster to the AI strategist.
+ */
+export function sanitizeRosterForSourcingPrompt(people: Person[]): Person[] {
+  const excludedTitleKeywords = [
+    'executive assistant',
+    'assistant to',
+    'ea to',
+    'administrative',
+    'talent acquisition',
+    'recruiter',
+    'recruiting',
+    'sourcer',
+    'hr business partner',
+    'hrbp',
+    'people operations specialist',
+    'hr generalist',
+    'intern',
+    'co-op',
+    'student',
+    'apprentice'
+  ];
+
+  return people.filter((p) => {
+    const title = (p.title || p.standardized_title || '').toLowerCase();
+    return !excludedTitleKeywords.some((bad) => title.includes(bad));
+  });
 }
 
 const EXCLUDED_SUPPORT_RE =
