@@ -12,18 +12,24 @@ import { scanCompanyRosterServer } from './leadOcean.ts';
 
 async function fetchWithProxyRetry(
   url: string,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  maxAttempts = 3
 ): Promise<ProxyFetchResponse> {
-  try {
-    const first = await fetchViaResidentialProxy(url, headers);
-    if (first.status >= 200 && first.status < 400) return first;
-    if (first.status === 404) return first;
-  } catch {
-    // Transient socket/proxy error -> retry on fresh rotating IP
+  let lastRes: ProxyFetchResponse = { status: 0, body: '', headers: {} };
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetchViaResidentialProxy(url, headers);
+      lastRes = res;
+      if (res.status >= 200 && res.status < 400) return res;
+      if (res.status === 404) return res;
+    } catch {
+      // Transient proxy/socket blip -> retry on fresh rotating IP
+    }
+    if (attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 900 * attempt + Math.floor(Math.random() * 500)));
+    }
   }
-
-  await new Promise((r) => setTimeout(r, 1200));
-  return await fetchViaResidentialProxy(url, headers);
+  return lastRes;
 }
 
 function isSoft404Html(html: string): boolean {
@@ -36,6 +42,11 @@ function isSoft404Html(html: string): boolean {
   );
 }
 
+/**
+ * Hydrates a job with full LinkedIn description, criteria, applicants, and poster,
+ * AND always runs OpenAI Decisions (gpt-6-luna) classification immediately
+ * (falling back to title + company + location if LinkedIn omits description).
+ */
 export async function hydrateAndClassifyJobOnServer(job: {
   id: string;
   linkedin_job_id: string;
@@ -46,56 +57,67 @@ export async function hydrateAndClassifyJobOnServer(job: {
   const supabase = getServiceSupabase();
   try {
     const detailUrl = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${job.linkedin_job_id}`;
-    const res = await fetchWithProxyRetry(detailUrl, { 'User-Agent': CHROME_UA });
-    if (res.status !== 200 || !res.body) return false;
+    const res = await fetchWithProxyRetry(detailUrl, { 'User-Agent': CHROME_UA }, 3);
 
-    const detail = parseJobDetailHtml(res.body, {
-      title: job.title,
-      company_name: job.company_name || undefined,
-      location: job.location || undefined
-    });
+    const updatePayload: Record<string, any> = {};
+    let detailTitle = job.title;
+    let detailCompany = job.company_name || undefined;
+    let detailLocation = job.location || undefined;
+    let detailDescription = '';
 
-    const updatePayload: Record<string, any> = {
-      description: detail.description || null,
-      applicants: detail.applicants || null,
-      criteria: detail.criteria || null,
-      job_poster: detail.job_poster || null
-    };
-
-    if (detail.criteria?.['Seniority level'] && detail.criteria['Seniority level'] !== 'Not Applicable') {
-      updatePayload.seniority_level = detail.criteria['Seniority level'];
-    }
-    if (detail.criteria?.['Employment type']) {
-      updatePayload.employment_type = detail.criteria['Employment type'];
-    }
-    if (detail.criteria?.['Job function']) {
-      updatePayload.job_function = detail.criteria['Job function'];
-    }
-    if (detail.criteria?.['Industries']) {
-      updatePayload.industries = detail.criteria['Industries'];
-    }
-
-    if (detail.description && detail.description.length > 50) {
-      const cls = await classifyJobWithDecisions({
-        title: detail.title || job.title,
-        company_name: detail.company_name || job.company_name,
-        location: detail.location || job.location,
-        description: detail.description
+    if (res.status === 200 && res.body) {
+      const detail = parseJobDetailHtml(res.body, {
+        title: job.title,
+        company_name: job.company_name || undefined,
+        location: job.location || undefined
       });
-      if (cls) {
-        updatePayload.jev_classified_at = new Date().toISOString();
-        updatePayload.jev_raw = cls.raw;
-        updatePayload.min_years_experience = cls.min_years_experience;
-        if (cls.seniority_level) updatePayload.seniority_level = cls.seniority_level;
-        if (cls.employment_type) updatePayload.employment_type = cls.employment_type;
-        if (cls.workplace_type) updatePayload.workplace_type = cls.workplace_type;
-        if (cls.department) updatePayload.department = cls.department;
-        if (cls.country_region) updatePayload.country_region = cls.country_region;
+      detailTitle = detail.title || job.title;
+      detailCompany = detail.company_name || detailCompany;
+      detailLocation = detail.location || detailLocation;
+      detailDescription = detail.description || '';
+
+      if (detailDescription) updatePayload.description = detailDescription;
+      if (detail.applicants) updatePayload.applicants = detail.applicants;
+      if (detail.criteria && Object.keys(detail.criteria).length > 0) updatePayload.criteria = detail.criteria;
+      if (detail.job_poster) updatePayload.job_poster = detail.job_poster;
+
+      if (detail.criteria?.['Seniority level'] && detail.criteria['Seniority level'] !== 'Not Applicable') {
+        updatePayload.seniority_level = detail.criteria['Seniority level'];
+      }
+      if (detail.criteria?.['Employment type']) {
+        updatePayload.employment_type = detail.criteria['Employment type'];
+      }
+      if (detail.criteria?.['Job function']) {
+        updatePayload.job_function = detail.criteria['Job function'];
+      }
+      if (detail.criteria?.['Industries']) {
+        updatePayload.industries = detail.criteria['Industries'];
       }
     }
 
-    await supabase.from('master_jobs').update(updatePayload).eq('id', job.id);
-    return true;
+    // Always classify immediately (matches V1: uses description when present, or title+company+location)
+    const cls = await classifyJobWithDecisions({
+      title: detailTitle,
+      company_name: detailCompany,
+      location: detailLocation,
+      description: detailDescription
+    });
+
+    if (cls) {
+      updatePayload.jev_classified_at = new Date().toISOString();
+      updatePayload.jev_raw = cls.raw;
+      updatePayload.min_years_experience = cls.min_years_experience;
+      if (cls.seniority_level) updatePayload.seniority_level = cls.seniority_level;
+      if (cls.employment_type) updatePayload.employment_type = cls.employment_type;
+      if (cls.workplace_type) updatePayload.workplace_type = cls.workplace_type;
+      if (cls.department) updatePayload.department = cls.department;
+      if (cls.country_region) updatePayload.country_region = cls.country_region;
+    }
+
+    if (Object.keys(updatePayload).length > 0) {
+      await supabase.from('master_jobs').update(updatePayload).eq('id', job.id);
+    }
+    return Boolean(detailDescription || cls);
   } catch (err: any) {
     console.warn(`[EnrichmentEngine] Job hydration failed (${job.linkedin_job_id}):`, err?.message);
     return false;
@@ -107,7 +129,7 @@ async function resolveCompanyLinkedinViaBing(name: string, domain?: string | nul
   try {
     const res = await fetchWithProxyRetry(`https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en`, {
       'User-Agent': CHROME_UA
-    });
+    }, 2);
     const m = res.body.match(/https:\/\/(?:www\.)?linkedin\.com\/company\/[a-zA-Z0-9\-_%]+/i);
     return m ? normalizeLinkedInCompanyUrl(m[0]) : null;
   } catch {
@@ -115,9 +137,24 @@ async function resolveCompanyLinkedinViaBing(name: string, domain?: string | nul
   }
 }
 
+async function mapWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>
+): Promise<void> {
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (idx < items.length) {
+      const current = items[idx++];
+      if (current) await fn(current);
+    }
+  });
+  await Promise.all(workers);
+}
+
 /**
  * Enriches a single company's LinkedIn numeric ID & metadata (with V1 auto-retry & 404 blacklisting),
- * runs baseline job scan across all buckets, hydrates & classifies jobs,
+ * runs baseline job scan across all buckets, hydrates & classifies ALL discovered jobs immediately,
  * AND automatically fetches LeadOcean employee roster whenever open jobs are found.
  */
 export async function enrichCompanyServer(
@@ -158,7 +195,7 @@ export async function enrichCompanyServer(
     const metaPatch: Record<string, any> = {};
 
     if (!numericId || !comp.logo_url || !comp.linkedin_headcount) {
-      const profileRes = await fetchWithProxyRetry(liUrl, { 'User-Agent': nextBotUserAgent() });
+      const profileRes = await fetchWithProxyRetry(liUrl, { 'User-Agent': nextBotUserAgent() }, 2);
 
       if (profileRes.status === 404 || isSoft404Html(profileRes.body)) {
         const errMsg = 'Non-existent or deleted profile (404)';
@@ -213,8 +250,8 @@ export async function enrichCompanyServer(
     const seenJobIds = new Set<string>();
     for (let page = 0; page < 3; page++) {
       const jobsUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericId}&sortBy=DD&start=${page * 10}`;
-      const jobsRes = await fetchWithProxyRetry(jobsUrl, { 'User-Agent': CHROME_UA }).catch(() => null);
-      if (!jobsRes || jobsRes.status !== 200 || !jobsRes.body) break;
+      const jobsRes = await fetchWithProxyRetry(jobsUrl, { 'User-Agent': CHROME_UA }, 2);
+      if (jobsRes.status !== 200 || !jobsRes.body) break;
       const items = parseBatchJobsHtml(jobsRes.body);
       if (items.length === 0) break;
       for (const item of items) {
@@ -242,26 +279,17 @@ export async function enrichCompanyServer(
       const { data: insertedJobs } = await supabase
         .from('master_jobs')
         .upsert(rows, { onConflict: 'linkedin_job_id' })
-        .select('id, linkedin_job_id, title, company_name, location, description');
+        .select('id, linkedin_job_id, title, company_name, location, description, jev_classified_at');
 
-      const toHydrate = (insertedJobs || []).filter((j) => !j.description);
-      await Promise.all(toHydrate.slice(0, 10).map((j) => hydrateAndClassifyJobOnServer(j)));
-
-      if (toHydrate.length > 10) {
-        await supabase.from('background_jobs').insert(
-          toHydrate.slice(10).map((j) => ({
-            job_type: 'job_hydrate_classify',
-            payload: { jobId: j.id },
-            status: 'queued',
-            priority: 6
-          }))
-        );
-      }
+      // Hydrate & AI-classify ALL newly discovered jobs immediately (matching V1)
+      const toHydrate = (insertedJobs || []).filter((j) => !j.description || !j.jev_classified_at);
+      await mapWithConcurrency(toHydrate, 5, async (j) => {
+        await hydrateAndClassifyJobOnServer(j);
+      });
 
       // Automatic Employee Roster Fetch: as soon as open jobs are found, pull LeadOcean roster
-      // (protected by all 4 anti-double-spend locks & 7-day 0-contact cooldown)
       if (!comp.contacts_scanned_at) {
-        scanCompanyRosterServer(comp.id, { clientId: null }).catch((e: any) =>
+        await scanCompanyRosterServer(comp.id, { clientId: null }).catch((e: any) =>
           console.warn(`[EnrichmentEngine] Auto-roster failed for ${comp.name}:`, e?.message)
         );
       }
