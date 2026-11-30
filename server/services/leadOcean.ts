@@ -317,7 +317,7 @@ export async function enrichSinglePersonLeadOcean(
       ? person.ai_ark_id.slice(3)
       : null);
 
-  const payload: Record<string, any> = {};
+  const payload: Record<string, any> = { reveal_email: true };
   if (loPersonId) {
     payload.person_id = loPersonId;
   } else if (person.linkedin_url) {
@@ -326,11 +326,27 @@ export async function enrichSinglePersonLeadOcean(
     return { success: false, error: 'Person lacks LeadOcean ID and LinkedIn URL' };
   }
 
-  const res = await fetch('https://api.leadocean.io/v1/people/enrich', {
+  let res = await fetch('https://api.leadocean.io/v1/people/enrich', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
     body: JSON.stringify(payload)
   });
+
+  if (!res.ok && res.status === 404) {
+    if (payload.person_id && person.linkedin_url) {
+      res = await fetch('https://api.leadocean.io/v1/people/enrich', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+        body: JSON.stringify({ linkedin_url: person.linkedin_url, reveal_email: true })
+      });
+    } else if (payload.linkedin_url && loPersonId) {
+      res = await fetch('https://api.leadocean.io/v1/people/enrich', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+        body: JSON.stringify({ person_id: loPersonId, reveal_email: true })
+      });
+    }
+  }
 
   if (!res.ok) {
     const errText = await res.text();
@@ -342,15 +358,40 @@ export async function enrichSinglePersonLeadOcean(
   const contact = enriched.contact_data || {};
   const prof = enriched.profile_data || {};
 
+  // LeadOcean returns contact_emails[] and contact_phones[]
+  const contactEmails: any[] = Array.isArray(contact.contact_emails)
+    ? contact.contact_emails
+    : Array.isArray(contact.emails)
+    ? contact.emails
+    : [];
+  const bestEmailObj =
+    contactEmails.find((e: any) => e?.type === 'work' && (e?.status === 'verified' || e?.status === 'catch_all')) ||
+    contactEmails.find((e: any) => e?.status === 'verified' || e?.status === 'catch_all') ||
+    contactEmails.find((e: any) => e?.type === 'work' && e?.email) ||
+    contactEmails.find((e: any) => e?.email);
+
   const workEmail =
+    bestEmailObj?.email ||
     contact.work_email ||
-    contact.emails?.find((e: any) => e?.type === 'work' || e?.email)?.email ||
     person.work_email ||
     null;
+
+  const emailStatus = workEmail
+    ? bestEmailObj?.status === 'catch_all'
+      ? 'catch_all'
+      : 'verified'
+    : person.email_status || 'not_found';
+
+  const contactPhones: any[] = Array.isArray(contact.contact_phones)
+    ? contact.contact_phones
+    : Array.isArray(contact.phones)
+    ? contact.phones
+    : [];
   const phone =
+    contactPhones.find((p: any) => p?.phone || p?.number)?.phone ||
+    contactPhones.find((p: any) => p?.number)?.number ||
     contact.mobile_phone ||
     contact.phone ||
-    contact.phones?.[0]?.number ||
     person.phone ||
     null;
 
@@ -360,14 +401,17 @@ export async function enrichSinglePersonLeadOcean(
     linkedin_posts: rawData.linkedin_posts
   };
 
+  const primaryExp = contact.contact_current_experiences?.[0] || {};
   const updateFields = pgSafe({
     full_name: prof.profile_full_name || person.full_name,
     first_name: prof.profile_first_name || person.first_name,
     last_name: prof.profile_last_name || person.last_name,
+    title: primaryExp.job_title || prof.profile_headline || person.title,
+    linkedin_url: prof.profile_url || person.linkedin_url,
     work_email: workEmail,
-    email_status: workEmail ? 'verified' : person.email_status,
+    email_status: emailStatus,
     phone,
-    has_mobile: Boolean(phone || person.has_mobile),
+    has_mobile: Boolean(phone || contact.has_phone || person.has_mobile),
     leadocean_id: loPersonId || enriched?.meta?.source_ids?.person_id || person.leadocean_id,
     raw_data: updatedRaw
   });
@@ -376,7 +420,7 @@ export async function enrichSinglePersonLeadOcean(
     .from('people')
     .update(updateFields)
     .eq('id', person.id)
-    .select()
+    .select('*, master_companies(name, domain)')
     .single();
 
   await supabase.from('api_credit_ledger').insert({
@@ -393,19 +437,70 @@ export async function enrichSinglePersonLeadOcean(
     status: 'success'
   });
 
-  if (clientId) {
-    await supabase.from('client_unlocked_people').upsert(
-      {
-        client_id: clientId,
-        person_id: person.id,
-        source: 'leadocean_enrichment',
-        cost_credits: 1,
-        stage: 'new_lead',
-        updated_at: new Date().toISOString()
-      },
-      { onConflict: 'client_id,person_id', ignoreDuplicates: true }
-    );
+  const hydratedPerson = updatedPerson
+    ? {
+        ...updatedPerson,
+        company_name: updatedPerson.master_companies?.name || person.master_companies?.name,
+        company_domain: updatedPerson.master_companies?.domain || person.master_companies?.domain
+      }
+    : undefined;
+
+  return { success: true, person: hydratedPerson };
+}
+
+export async function unlockPersonMobileLeadOcean(
+  personDbId: string,
+  clientId: string | null
+): Promise<{ success: boolean; phone?: string; error?: string }> {
+  const apiKey = getServerEnv().LEADOCEAN_API_KEY;
+  if (!apiKey) return { success: false, error: 'LEADOCEAN_API_KEY not configured' };
+
+  const supabase = getServiceSupabase();
+  const { data: person } = await supabase
+    .from('people')
+    .select('id, full_name, linkedin_url, phone, raw_data, master_companies(domain)')
+    .eq('id', personDbId)
+    .maybeSingle();
+
+  if (!person) return { success: false, error: 'Person not found' };
+  if (person.phone) return { success: true, phone: person.phone };
+
+  const liUrl = (person.linkedin_url || person.raw_data?.profile_data?.profile_url || '').trim();
+  if (!liUrl) {
+    const enrichRes = await enrichSinglePersonLeadOcean(personDbId, clientId);
+    if (enrichRes.person?.phone) return { success: true, phone: enrichRes.person.phone };
+    return { success: false, error: 'No LinkedIn URL or mobile number available' };
   }
 
-  return { success: true, person: updatedPerson };
+  const res = await fetch(
+    `https://api.leadocean.io/v2/people/phone?linkedin_url=${encodeURIComponent(liUrl)}`,
+    { headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey } }
+  );
+  if (!res.ok) {
+    return { success: false, error: `LeadOcean mobile HTTP ${res.status}` };
+  }
+
+  const json = (await res.json()) as any;
+  const phone =
+    json.data?.best?.phone ||
+    (Array.isArray(json.data?.phones) && json.data.phones.length > 0 ? json.data.phones[0].phone : null);
+
+  if (!phone) {
+    return { success: false, error: 'No direct phone number found in LeadOcean' };
+  }
+
+  await supabase.from('people').update({ phone, has_mobile: true }).eq('id', personDbId);
+  await supabase.from('api_credit_ledger').insert({
+    client_id: clientId,
+    provider: 'leadocean',
+    operation: 'contact_unlock_mobile',
+    credits_used: 1,
+    cost_usd: 0,
+    target_name: person.full_name,
+    target_domain: (person as any).master_companies?.domain || null,
+    person_id: personDbId,
+    status: 'success'
+  });
+
+  return { success: true, phone };
 }

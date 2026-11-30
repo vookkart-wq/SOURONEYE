@@ -464,10 +464,17 @@ export async function enrichSinglePerson(personId: string, clientId?: string | n
   });
 }
 
+export async function unlockPersonMobile(personId: string, clientId?: string | null) {
+  return apiJson<{ success: boolean; phone?: string; error?: string }>(`/api/people/${personId}/unlock-mobile`, {
+    method: 'POST',
+    body: JSON.stringify({ clientId: clientId || null })
+  });
+}
+
 export async function verifyPersonEmail(
   personId: string,
   clientId?: string | null,
-  options: { allowSafeCatchAll?: boolean; unlockToPipeline?: boolean } = {}
+  options: { allowSafeCatchAll?: boolean; unlockToPipeline?: boolean; forceRetry?: boolean } = {}
 ) {
   return apiJson<{
     success: boolean;

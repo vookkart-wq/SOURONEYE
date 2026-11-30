@@ -8,12 +8,52 @@ export interface ReoonEmailResult {
   is_safe_to_send: boolean;
   is_deliverable: boolean;
   is_catch_all: boolean;
+  is_disposable?: boolean;
+  is_spamtrap?: boolean | string;
+  can_connect_smtp?: boolean;
+  mx_accepts_mail?: boolean;
+}
+
+function extractCleanName(
+  firstName?: string | null,
+  lastName?: string | null,
+  linkedinUrl?: string | null,
+  fullName?: string | null
+): { firstName: string; lastName: string } {
+  let first = (firstName || '').trim();
+  let last = (lastName || '').trim();
+
+  if ((!last || last.includes('*') || first.includes('*')) && linkedinUrl) {
+    const match = linkedinUrl.match(/linkedin\.com\/in\/([^/?#]+)/i);
+    if (match) {
+      const slug = decodeURIComponent(match[1])
+        .trim()
+        .replace(/-[0-9a-f]{6,}$/i, '')
+        .replace(/-[0-9]{4,}$/i, '');
+      const parts = slug.split('-').map((p) => p.trim()).filter(Boolean);
+      if (parts.length >= 2) {
+        if (!first || first.includes('*')) first = parts[0];
+        if (!last || last.includes('*')) last = parts.slice(1).join(' ');
+      }
+    }
+  }
+
+  if (!first && fullName) {
+    const parts = fullName.replace(/\*/g, '').trim().split(/\s+/);
+    first = parts[0] || '';
+    if (!last) last = parts.slice(1).join(' ');
+  }
+
+  return {
+    firstName: first.replace(/\*/g, '').trim(),
+    lastName: last.replace(/\*/g, '').trim()
+  };
 }
 
 export async function verifyPersonEmailOnServer(
   personId: string,
   clientId: string | null,
-  options: { allowSafeCatchAll?: boolean; unlockToPipeline?: boolean } = {}
+  options: { allowSafeCatchAll?: boolean; unlockToPipeline?: boolean; forceRetry?: boolean } = {}
 ): Promise<{
   success: boolean;
   verifiedEmail?: string;
@@ -39,19 +79,6 @@ export async function verifyPersonEmailOnServer(
   }
 
   if (person.work_email && person.email_status === 'verified') {
-    if (clientId && options.unlockToPipeline) {
-      await supabase.from('client_unlocked_people').upsert(
-        {
-          client_id: clientId,
-          person_id: person.id,
-          source: 'cache_reveal',
-          cost_credits: 0,
-          stage: 'new_lead',
-          updated_at: new Date().toISOString()
-        },
-        { onConflict: 'client_id,person_id', ignoreDuplicates: true }
-      );
-    }
     return {
       success: true,
       verifiedEmail: person.work_email,
@@ -60,10 +87,23 @@ export async function verifyPersonEmailOnServer(
     };
   }
 
+  // Dedupe: skip if already attempted and forceRetry not requested
+  if (!options.forceRetry && person.raw_data?.permutation_attempted && !person.work_email) {
+    return {
+      success: false,
+      emailStatus: person.email_status || 'not_found',
+      isCatchAll: person.email_status === 'catch_all',
+      cached: true
+    };
+  }
+
   const domain = person.master_companies?.domain || '';
-  const nameParts = (person.full_name || '').trim().split(/\s+/);
-  const firstName = person.first_name || nameParts[0] || '';
-  const lastName = person.last_name || (nameParts.length > 1 ? nameParts.slice(1).join(' ') : '');
+  const { firstName, lastName } = extractCleanName(
+    person.first_name,
+    person.last_name,
+    person.linkedin_url,
+    person.full_name
+  );
 
   const emails = generateEmailPermutations(firstName, lastName, domain);
   if (emails.length === 0) {
@@ -110,24 +150,32 @@ export async function verifyPersonEmailOnServer(
     return { success: false, emailStatus: 'error', error: 'Reoon verification timed out' };
   }
 
-  // Pick best safe email (strict non-catch-all first, then optional safe-to-send catch-all)
+  // Pick best safe email (V1 strict safe check: safe/is_safe_to_send, SMTP deliverable, not disposable/spamtrap)
   const ordered = emails.map((e) => results[e]).filter(Boolean);
   const strictSafe = ordered.find(
-    (r) => r.status === 'safe' && r.is_deliverable && r.is_safe_to_send && !r.is_catch_all
+    (r) =>
+      (r.status === 'safe' || r.is_safe_to_send) &&
+      r.is_safe_to_send &&
+      !r.is_disposable &&
+      (!r.is_spamtrap || r.is_spamtrap === 'None') &&
+      r.can_connect_smtp !== false &&
+      r.mx_accepts_mail !== false
   );
   const catchAllHit = ordered.find((r) => r.is_catch_all || r.status === 'catch_all');
-  const safeCatchAll =
-    options.allowSafeCatchAll && catchAllHit && catchAllHit.is_safe_to_send ? catchAllHit : undefined;
-
-  const winner = strictSafe || safeCatchAll;
-  const emailStatus = strictSafe ? 'verified' : safeCatchAll ? 'catch_all' : catchAllHit ? 'catch_all' : 'not_found';
+  const winner = strictSafe;
+  const emailStatus = strictSafe ? 'verified' : catchAllHit ? 'catch_all' : 'not_found';
   const verifiedEmail = winner?.email || null;
 
   await supabase
     .from('people')
     .update({
-      work_email: verifiedEmail,
-      email_status: emailStatus
+      work_email: verifiedEmail || person.work_email || null,
+      email_status: verifiedEmail ? 'verified' : emailStatus,
+      raw_data: {
+        ...(person.raw_data || {}),
+        permutation_attempted: true,
+        permutation_checked_at: new Date().toISOString()
+      }
     })
     .eq('id', person.id);
 

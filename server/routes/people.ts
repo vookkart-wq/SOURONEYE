@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { getServiceSupabase } from '../db.ts';
 import { getServerEnv } from '../env.ts';
 import { resolveScopedClientId, type AuthedRequest } from '../auth.ts';
-import { scanCompanyRosterServer, enrichSinglePersonLeadOcean } from '../services/leadOcean.ts';
+import { scanCompanyRosterServer, enrichSinglePersonLeadOcean, unlockPersonMobileLeadOcean } from '../services/leadOcean.ts';
 import { verifyPersonEmailOnServer } from '../services/emailVerifier.ts';
 import { fetchViaResidentialProxy, nextBotUserAgent } from '../services/residentialProxy.ts';
 import { extractLinkedInPostsFromHtml } from '../../shared/linkedinPostsExtractor.ts';
@@ -37,11 +37,20 @@ peopleRouter.post('/people/:id/verify-email', async (req: AuthedRequest, res) =>
   const clientId = resolveScopedClientId(req, req.body?.clientId);
   const allowSafeCatchAll = Boolean(req.body?.allowSafeCatchAll);
   const unlockToPipeline = Boolean(req.body?.unlockToPipeline);
+  const forceRetry = Boolean(req.body?.forceRetry);
 
   const result = await verifyPersonEmailOnServer(personId, clientId, {
     allowSafeCatchAll,
-    unlockToPipeline
+    unlockToPipeline,
+    forceRetry
   });
+  res.json(result);
+});
+
+peopleRouter.post('/people/:id/unlock-mobile', async (req: AuthedRequest, res) => {
+  const personId = String(req.params.id || '').trim();
+  const clientId = resolveScopedClientId(req, req.body?.clientId);
+  const result = await unlockPersonMobileLeadOcean(personId, clientId);
   res.json(result);
 });
 

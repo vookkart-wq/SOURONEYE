@@ -1,5 +1,7 @@
 import { apiFetch, apiJson } from './apiClient';
-import type { HiringTeamMember, LinkedInPost, MasterJob, Person } from '@shared/types';
+import { supabase } from '@/lib/supabase';
+import { hydrateJobOnServer } from './dataService';
+import type { AiTargetContactsResult, HiringTeamMember, LinkedInPost, MasterJob, Person } from '@shared/types';
 import {
   getMaxBackupsForCompanySize,
   rankHiringTeamDeterministic,
@@ -23,9 +25,9 @@ const PORTAL_ENDPOINTS: Record<AiPortalType, string> = {
 };
 
 const DEFAULT_MODELS: Record<AiPortalType, string> = {
-  openai: 'gpt-4o-mini',
+  openai: 'gpt-6-luna',
   deepseek: 'deepseek-chat',
-  openrouter: 'openai/gpt-4o-mini',
+  openrouter: 'openai/gpt-6-luna',
   bitdeer: 'deepseek-ai/DeepSeek-V3',
   deepinfra: 'meta-llama/Meta-Llama-3.1-70B-Instruct'
 };
@@ -50,9 +52,13 @@ export async function callServerAiChat(params: {
     messages: [
       { role: 'system', content: params.systemPrompt },
       { role: 'user', content: params.userPrompt }
-    ],
-    temperature: 0.4
+    ]
   };
+
+  // Reasoning models (gpt-6-luna, o1, o3) reject custom temperature
+  if (!/o1|o3|luna/i.test(model)) {
+    body.temperature = 0.2;
+  }
   if (params.jsonMode) {
     body.response_format = { type: 'json_object' };
   }
@@ -108,40 +114,101 @@ OUTPUT FORMAT: Strict valid JSON matching this exact structure:
   ]
 }`;
 
+function hydrateCachedTargetMembers(
+  cached: AiTargetContactsResult,
+  byIdAll: Map<string, Person>,
+  jobTitle: string
+): HiringTeamMember[] {
+  const list = [cached.primary, ...(cached.backups || [])].filter(
+    (c): c is NonNullable<typeof c> => Boolean(c && byIdAll.has(c.person_id))
+  );
+  return list.map((c, idx) => ({
+    person: byIdAll.get(c.person_id)!,
+    rank: idx + 1,
+    roleCategory: idx === 0 ? 'hiring_manager' : 'department_head',
+    contactType: idx === 0 ? 'Hiring Manager' : 'Senior Decision-Maker',
+    confidence: c.confidence === 'high' ? 'High' : c.confidence === 'low' ? 'Low' : 'Medium',
+    whyThisPerson: c.reason,
+    pitchAngle: `Reach out regarding the ${jobTitle} mandate`
+  }));
+}
+
 export async function rankHiringTeam(
   job: MasterJob,
   roster: Person[],
   companyHeadcount?: number | null,
   companyEmployeeRange?: string | null,
   forceRefresh = false
-): Promise<{ members: HiringTeamMember[]; usedAi: boolean; modelUsed?: string; aiError?: string }> {
+): Promise<{
+  members: HiringTeamMember[];
+  usedAi: boolean;
+  modelUsed?: string;
+  aiError?: string;
+  savedTargetContacts?: AiTargetContactsResult;
+}> {
   const byIdAll = new Map(roster.map((p) => [p.id, p]));
+  let activeJob = { ...job };
 
-  // Reuse cached AI selection on master_jobs unless forceRefresh requested
-  if (!forceRefresh && job.ai_target_contacts?.primary) {
-    const cachedList = [job.ai_target_contacts.primary, ...(job.ai_target_contacts.backups || [])]
-      .filter((c) => c && byIdAll.has(c.person_id));
-    if (cachedList.length > 0) {
-      return {
-        usedAi: true,
-        modelUsed: job.ai_target_contacts.model_used || 'gpt-4o-mini (cached)',
-        members: cachedList.map((c, idx) => ({
-          person: byIdAll.get(c.person_id)!,
-          rank: idx + 1,
-          roleCategory: idx === 0 ? 'hiring_manager' : 'department_head',
-          contactType: idx === 0 ? 'Hiring Manager' : 'Senior Decision-Maker',
-          confidence: c.confidence === 'high' ? 'High' : c.confidence === 'low' ? 'Low' : 'Medium',
-          whyThisPerson: c.reason,
-          pitchAngle: `Reach out regarding the ${job.title} mandate`
-        }))
-      };
+  // 1. Check in-memory and Supabase DB cached AI selection strictly once per job (unless Re-analyze clicked)
+  if (!forceRefresh) {
+    const memoryCached = activeJob.ai_target_contacts || activeJob.jev_raw?.ai_target_contacts;
+    if (memoryCached?.primary) {
+      const members = hydrateCachedTargetMembers(memoryCached, byIdAll, activeJob.title);
+      if (members.length > 0) {
+        return {
+          members,
+          usedAi: true,
+          modelUsed: memoryCached.model_used || 'gpt-6-luna',
+          savedTargetContacts: memoryCached
+        };
+      }
+    }
+
+    if (activeJob.id && !activeJob.id.startsWith('company-')) {
+      try {
+        const { data: dbJob } = await supabase
+          .from('master_jobs')
+          .select('id, description, ai_target_contacts, jev_raw')
+          .eq('id', activeJob.id)
+          .maybeSingle();
+
+        if (dbJob?.description && !activeJob.description) {
+          activeJob.description = dbJob.description;
+        }
+        const dbCached = (dbJob?.ai_target_contacts || dbJob?.jev_raw?.ai_target_contacts) as
+          | AiTargetContactsResult
+          | undefined;
+        if (dbCached?.primary) {
+          const members = hydrateCachedTargetMembers(dbCached, byIdAll, activeJob.title);
+          if (members.length > 0) {
+            return {
+              members,
+              usedAi: true,
+              modelUsed: dbCached.model_used || 'gpt-6-luna',
+              savedTargetContacts: dbCached
+            };
+          }
+        }
+      } catch {
+        // Proceed cleanly to live AI analysis
+      }
+    }
+  }
+
+  // 2. Ensure Job Description is hydrated before calling GPT-6 Luna
+  if ((!activeJob.description || activeJob.description.trim().length < 40) && activeJob.id && !activeJob.id.startsWith('company-')) {
+    try {
+      const hydrated = await hydrateJobOnServer(activeJob.id);
+      if (hydrated) activeJob = { ...activeJob, ...hydrated };
+    } catch {
+      // Non-blocking fallback
     }
   }
 
   const maxBackups = getMaxBackupsForCompanySize(companyHeadcount, companyEmployeeRange);
   const maxMembers = 1 + maxBackups;
 
-  // Send the FULL sanitized company roster ([id: uuid] Title | Location) + JD to AI (V1 method)
+  // 3. Send anonymized company roster ([id: uuid] Title | Location) + full JD to GPT-6 Luna
   const sanitized = sanitizeRosterForSourcingPrompt(roster);
   const candidatesForPrompt = (sanitized.length > 0 ? sanitized : roster).slice(0, 1000);
   if (candidatesForPrompt.length === 0) {
@@ -160,19 +227,19 @@ export async function rankHiringTeam(
   try {
     const aiRes = await callServerAiChat({
       portal: 'openai',
-      model: 'gpt-4o-mini',
+      model: 'gpt-6-luna',
       jsonMode: true,
       systemPrompt: `${V1_SOURCING_SYSTEM_PROMPT}\n\n${sizeRule}`,
-      userPrompt: `JOB TITLE: ${job.title}
-COMPANY: ${job.company_name || 'Target Company'}
-JOB LOCATION: ${job.location || 'Not specified'}
-DEPARTMENT: ${job.department || 'Not specified'}
-SENIORITY: ${job.seniority_level || 'Not specified'}
-WORKPLACE: ${job.workplace_type || 'Not specified'}
+      userPrompt: `JOB TITLE: ${activeJob.title}
+COMPANY: ${activeJob.company_name || 'Target Company'}
+JOB LOCATION: ${activeJob.location || 'Not specified'}
+DEPARTMENT: ${activeJob.department || 'Not specified'}
+SENIORITY: ${activeJob.seniority_level || 'Not specified'}
+WORKPLACE: ${activeJob.workplace_type || 'Not specified'}
 
 JOB DESCRIPTION:
 """
-${(job.description || '').slice(0, 3500)}
+${(activeJob.description || '').slice(0, 3500)}
 """
 
 ANONYMOUS COMPANY ROSTER:
@@ -181,7 +248,8 @@ ${rosterLines}
 """`
     });
 
-    const parsed = JSON.parse(aiRes.content);
+    const cleanedJson = aiRes.content.replace(/```json/gi, '').replace(/```/g, '').trim();
+    const parsed = JSON.parse(cleanedJson);
     const picked: Array<{
       person_id: string;
       reason?: string;
@@ -219,47 +287,51 @@ ${rosterLines}
         contactType: idx === 0 ? 'Hiring Manager' : 'Senior Decision-Maker',
         confidence: item.confidence === 'high' ? 'High' : item.confidence === 'low' ? 'Low' : 'Medium',
         whyThisPerson: item.reason || 'Selected by AI Hiring Authority Strategist',
-        pitchAngle: `Reach out regarding the ${job.title} mandate`
+        pitchAngle: `Reach out regarding the ${activeJob.title} mandate`
       }));
 
-      await apiFetch(`/api/jobs/${job.id}/target-contacts`, {
+      const savedTargetContacts: AiTargetContactsResult = {
+        primary: {
+          person_id: members[0].person.id,
+          name: members[0].person.full_name,
+          title: members[0].person.title,
+          location: members[0].person.location,
+          role_tier: 'primary',
+          rank: 1,
+          reason: members[0].whyThisPerson || '',
+          confidence: members[0].confidence === 'High' ? 'high' : members[0].confidence === 'Low' ? 'low' : 'medium'
+        },
+        backups: members.slice(1).map((m, idx) => ({
+          person_id: m.person.id,
+          name: m.person.full_name,
+          title: m.person.title,
+          location: m.person.location,
+          role_tier: 'backup',
+          rank: idx + 2,
+          reason: m.whyThisPerson || '',
+          confidence: m.confidence === 'High' ? 'high' : m.confidence === 'Low' ? 'low' : 'medium'
+        })),
+        jd_signals_used: [activeJob.department, activeJob.seniority_level, activeJob.workplace_type].filter(
+          (v): v is string => Boolean(v)
+        ),
+        analyzed_at: new Date().toISOString(),
+        model_used: aiRes.model
+      };
+
+      await apiFetch(`/api/jobs/${activeJob.id}/target-contacts`, {
         method: 'POST',
-        body: JSON.stringify({
-          ai_target_contacts: {
-            primary: {
-              person_id: members[0].person.id,
-              name: members[0].person.full_name,
-              title: members[0].person.title,
-              role_tier: 'primary',
-              rank: 1,
-              reason: members[0].whyThisPerson || '',
-              confidence: 'high'
-            },
-            backups: members.slice(1).map((m, idx) => ({
-              person_id: m.person.id,
-              name: m.person.full_name,
-              title: m.person.title,
-              role_tier: 'backup',
-              rank: idx + 2,
-              reason: m.whyThisPerson || '',
-              confidence: 'medium'
-            })),
-            jd_signals_used: [job.department, job.seniority_level, job.workplace_type].filter(Boolean),
-            analyzed_at: new Date().toISOString(),
-            model_used: aiRes.model
-          }
-        })
+        body: JSON.stringify({ ai_target_contacts: savedTargetContacts })
       }).catch(() => {});
 
-      return { members, usedAi: true, modelUsed: aiRes.model };
+      return { members, usedAi: true, modelUsed: aiRes.model, savedTargetContacts };
     }
   } catch (err: any) {
-    console.warn('[rankHiringTeam] AI call failed, falling back to heuristic:', err);
-    const fallback = rankHiringTeamDeterministic(job, roster, maxMembers);
+    console.warn('[rankHiringTeam] GPT-6 Luna call failed, falling back to heuristic:', err);
+    const fallback = rankHiringTeamDeterministic(activeJob, roster, maxMembers);
     return { members: fallback, usedAi: false, aiError: err?.message || 'AI request failed' };
   }
 
-  const fallback = rankHiringTeamDeterministic(job, roster, maxMembers);
+  const fallback = rankHiringTeamDeterministic(activeJob, roster, maxMembers);
   return { members: fallback, usedAi: false, aiError: 'AI returned no matching person IDs' };
 }
 
@@ -276,6 +348,7 @@ export async function generatePersonalisationHooks(params: {
 }): Promise<Array<{ category: 'urgency' | 'company' | 'leadership' | 'solution'; content: string }>> {
   const res = await callServerAiChat({
     portal: params.portal || 'openai',
+    model: 'gpt-6-luna',
     jsonMode: true,
     systemPrompt:
       'Generate 4 sharp 1-2 sentence B2B recruitment outreach hooks in JSON: { "hooks": [ { "category": "urgency"|"company"|"leadership"|"solution", "content": string } ] }.',
@@ -290,6 +363,6 @@ export async function generatePersonalisationHooks(params: {
       recentPosts: (params.posts || []).slice(0, 2).map((p) => p.text.slice(0, 200))
     })
   });
-  const parsed = JSON.parse(res.content);
+  const parsed = JSON.parse(res.content.replace(/```json/gi, '').replace(/```/g, '').trim());
   return Array.isArray(parsed.hooks) ? parsed.hooks : [];
 }

@@ -145,6 +145,7 @@ export default function App() {
   const [hiringTeamJob, setHiringTeamJob] = useState<MasterJob | null>(null);
   const [hiringTeamInitialTab, setHiringTeamInitialTab] = useState<'hiring_team' | 'all_contacts'>('hiring_team');
   const [dossierState, setDossierState] = useState<{ person: Person; job?: MasterJob } | null>(null);
+  const [lastEnrichedPerson, setLastEnrichedPerson] = useState<Person | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [enrichmentModalOpen, setEnrichmentModalOpen] = useState(false);
   const [radarModalOpen, setRadarModalOpen] = useState(false);
@@ -478,8 +479,13 @@ export default function App() {
         job={hiringTeamJob}
         initialTab={hiringTeamInitialTab}
         selectedClientId={selectedClientId}
+        lastEnrichedPerson={lastEnrichedPerson}
         onClose={() => setHiringTeamJob(null)}
         onOpenDossier={(person, job) => setDossierState({ person, job })}
+        onJobUpdated={(updated) => {
+          setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+          setHiringTeamJob((prev) => (prev?.id === updated.id ? { ...prev, ...updated } : prev));
+        }}
       />
 
       <PersonDossierDrawer
@@ -487,9 +493,10 @@ export default function App() {
         contextJob={dossierState?.job}
         selectedClientId={selectedClientId}
         onClose={() => setDossierState(null)}
-        onPersonUpdated={(updated) =>
-          setDossierState((prev) => (prev ? { ...prev, person: updated } : null))
-        }
+        onPersonUpdated={(updated) => {
+          setLastEnrichedPerson(updated);
+          setDossierState((prev) => (prev ? { ...prev, person: updated } : null));
+        }}
       />
 
       {/* Modals */}
