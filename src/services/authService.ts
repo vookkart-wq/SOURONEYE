@@ -58,6 +58,49 @@ async function exchangeBackendSession(accessToken: string, activate = false): Pr
   return user;
 }
 
+export async function authenticatedFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  let res = await apiFetch(input, init);
+  if (res.status === 401) {
+    try {
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      const token = refreshed.session?.access_token;
+      if (token) {
+        await exchangeBackendSession(token, false);
+        res = await apiFetch(input, init);
+      }
+    } catch {
+      // Surface original 401 cleanly
+    }
+  }
+  return res;
+}
+
+export function initAuthSync(onUserChanged?: (user: AuthUser | null) => void): () => void {
+  const {
+    data: { subscription }
+  } = supabase.auth.onAuthStateChange(async (event, session) => {
+    if (
+      session?.access_token &&
+      (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED')
+    ) {
+      try {
+        const user = await exchangeBackendSession(session.access_token, false);
+        onUserChanged?.(user);
+      } catch {
+        // Ignore background refresh error; explicit calls will handle auth state
+      }
+    } else if (event === 'SIGNED_OUT') {
+      setCachedSessionUser(null);
+      fetch('/api/auth/session', { method: 'DELETE', credentials: 'include' }).catch(() => {});
+      onUserChanged?.(null);
+    }
+  });
+
+  return () => {
+    subscription.unsubscribe();
+  };
+}
+
 export async function loginWithEmail(email: string, password: string): Promise<AuthUser> {
   const { data, error } = await supabase.auth.signInWithPassword({
     email: email.trim().toLowerCase(),
@@ -72,7 +115,11 @@ export async function loginWithEmail(email: string, password: string): Promise<A
 export async function restoreSession(): Promise<AuthUser | null> {
   try {
     const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
+    let token = data.session?.access_token;
+    if (!token) {
+      const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: { session: null } }));
+      token = refreshed.session?.access_token;
+    }
     if (!token) {
       setCachedSessionUser(null);
       return null;
@@ -92,8 +139,15 @@ export async function getInviteDetails(): Promise<{
   clientName?: string;
   error?: string;
 }> {
-  const { data } = await supabase.auth.getSession();
-  const user = data.session?.user;
+  let session = null as any;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data } = await supabase.auth.getSession();
+    session = data.session;
+    if (session?.user) break;
+    await new Promise((r) => setTimeout(r, 450));
+  }
+
+  const user = session?.user;
   if (!user) {
     return { valid: false, error: 'Invitation link has expired or is invalid.' };
   }

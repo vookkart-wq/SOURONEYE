@@ -104,8 +104,72 @@ function detectPersonDomain(person: Pick<Person, 'title' | 'standardized_title' 
   return 'general';
 }
 
-function seniorityScore(person: Pick<Person, 'title' | 'seniority'>): number {
-  const s = `${person.seniority || ''} ${person.title || ''}`.toLowerCase();
+/**
+ * Normalizes messy LinkedIn/LeadOcean job titles into clean standardized titles
+ * (e.g. Chief Executive Officer, CTO, VP Engineering, Head of Talent, Engineering Manager, Recruiter).
+ */
+export function standardizeTitle(rawTitle?: string | null): string {
+  const cleaned = String(rawTitle || '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+(?:at|@|\|)\s+[A-Z0-9].*$/i, '')
+    .trim();
+  if (!cleaned) return 'Decision Maker';
+
+  const lower = cleaned.toLowerCase();
+
+  if (/\b(co-?founder\s*(?:&|and|\/)\s*ceo|founder\s*(?:&|and|\/)\s*ceo)\b/.test(lower)) {
+    return 'Founder & CEO';
+  }
+  if (/\b(chief executive officer|\bceo\b)\b/.test(lower)) return 'Chief Executive Officer';
+  if (/\b(chief technology officer|chief technical officer|\bcto\b)\b/.test(lower)) return 'CTO';
+  if (/\b(chief financial officer|\bcfo\b)\b/.test(lower)) return 'CFO';
+  if (/\b(chief operating officer|\bcoo\b)\b/.test(lower)) return 'COO';
+  if (/\b(chief revenue officer|\bcro\b)\b/.test(lower)) return 'CRO';
+  if (/\b(chief marketing officer|\bcmo\b)\b/.test(lower)) return 'CMO';
+  if (/\b(chief product officer|\bcpo\b)\b/.test(lower)) return 'CPO';
+  if (/\b(chief human resources officer|chief people officer|\bchro\b)\b/.test(lower)) return 'CHRO';
+  if (/\b(chief information security officer|\bciso\b)\b/.test(lower)) return 'CISO';
+  if (/\b(chief information officer|\bcio\b)\b/.test(lower)) return 'CIO';
+
+  if (/\b(co-?founder)\b/.test(lower) && !/\bceo|cto|coo|cfo\b/.test(lower)) return 'Co-Founder';
+  if (/\b(founder)\b/.test(lower) && !/\bco-?founder|ceo|cto|coo|cfo\b/.test(lower)) return 'Founder';
+
+  // VP normalization: "Vice President of Engineering" / "VP, Engineering" -> "VP Engineering"
+  const vpMatch = cleaned.match(/^(?:(s|e)?vp|senior vice president|executive vice president|vice president)\s*(?:of|,|-|:)?\s*(.+)$/i);
+  if (vpMatch) {
+    const prefix = /^senior|svp/i.test(cleaned) ? 'SVP' : /^executive|evp/i.test(cleaned) ? 'EVP' : 'VP';
+    const domain = vpMatch[2].trim();
+    if (domain) return `${prefix} ${domain}`;
+    return prefix;
+  }
+
+  if (/\b(head of talent acquisition|head of talent|head of recruiting|head of recruitment)\b/.test(lower)) {
+    return 'Head of Talent';
+  }
+
+  const headMatch = cleaned.match(/^head\s+(?:of\s+)?(.+)$/i);
+  if (headMatch && headMatch[1].trim()) {
+    return `Head of ${headMatch[1].trim()}`;
+  }
+
+  if (/\b(engineering manager|software engineering manager|manager,?\s*engineering)\b/.test(lower)) {
+    return 'Engineering Manager';
+  }
+  if (/\b(technical recruiter|tech recruiter)\b/.test(lower)) return 'Technical Recruiter';
+  if (/\b(talent acquisition|recruiter|recruiting specialist)\b/.test(lower) && !/\b(director|vp|head|manager)\b/.test(lower)) {
+    return 'Recruiter';
+  }
+
+  const dirMatch = cleaned.match(/^director\s*(?:of|,|-)?\s*(.+)$/i);
+  if (dirMatch && dirMatch[1].trim()) {
+    return `Director of ${dirMatch[1].trim()}`;
+  }
+
+  return cleaned;
+}
+
+function seniorityScore(person: Pick<Person, 'title' | 'standardized_title' | 'seniority'>): number {
+  const s = `${person.seniority || ''} ${person.standardized_title || ''} ${person.title || ''}`.toLowerCase();
   if (/\b(vp|vice president|svp|evp|head of)\b/.test(s)) return 40;
   if (/\b(director|dir\.)\b/.test(s)) return 36;
   if (/\b(cto|cro|cmo|cpo|coo|cfo|chro|chief)\b/.test(s)) return 32;

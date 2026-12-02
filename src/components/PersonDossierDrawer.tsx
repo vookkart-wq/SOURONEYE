@@ -1,13 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
+  BookOpen,
   Briefcase,
   Building2,
   Check,
+  CheckCircle2,
+  Clock,
+  Code2,
   Copy,
+  DollarSign,
   ExternalLink,
+  FileCode2,
   Globe,
   GraduationCap,
+  HeartHandshake,
+  Layers,
   Linkedin,
   Loader2,
   Mail,
@@ -16,7 +24,9 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   User,
+  Users,
   X
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -24,9 +34,11 @@ import type { MasterJob, Person } from '@shared/types';
 import { isRealFullDossier, parsePersonDossier } from '@shared/dossierParser';
 import {
   enrichSinglePerson,
+  fetchPersonFullDetails,
   unlockPersonMobile,
   verifyPersonEmail
 } from '@/services/dataService';
+import { supabase } from '@/lib/supabase';
 import { copyToClipboard } from '@/lib/clipboard';
 
 interface PersonDossierDrawerProps {
@@ -45,16 +57,16 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
   onPersonUpdated
 }) => {
   const [curr, setCurr] = useState<Person | null>(person);
+  const [dbCompany, setDbCompany] = useState<any>(null);
   const [activeSection, setActiveSection] = useState<'person' | 'company'>('person');
   const [enriching, setEnriching] = useState(false);
   const [verifyingReoon, setVerifyingReoon] = useState(false);
   const [unlockingMobile, setUnlockingMobile] = useState(false);
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
 
-  // V1 auto-unlock behavior: open drawer immediately, enrich via LeadOcean (/v1/people/enrich reveal_email:true),
-  // and if LeadOcean has no verified email, automatically trigger Reoon 15-pattern backup verification.
   useEffect(() => {
     setCurr(person);
+    setDbCompany(null);
     setActiveSection('person');
     setEnriching(false);
     setVerifyingReoon(false);
@@ -62,14 +74,40 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
     if (!person) return;
     let cancelled = false;
 
-    const autoEnrichAndVerify = async () => {
-      if (isRealFullDossier(person)) return;
-
-      setEnriching(true);
+    const loadAndEnrich = async () => {
       let latest = person;
 
+      // Lazy-load raw_data & full company details if omitted (e.g. from PeopleDirectoryTable excludeRawData)
+      if (!latest.raw_data && latest.id) {
+        const full = await fetchPersonFullDetails(latest.id);
+        if (cancelled) return;
+        if (full) {
+          latest = {
+            ...full,
+            // Preserve client-mode masked email if caller had masked it
+            work_email: person.work_email === undefined && person.email_status === 'unverified' ? undefined : full.work_email,
+            email_status: person.work_email === undefined && person.email_status === 'unverified' ? 'unverified' : full.email_status
+          };
+          setCurr(latest);
+        }
+      }
+
+      if (latest.company_id) {
+        supabase
+          .from('master_companies')
+          .select('*')
+          .eq('id', latest.company_id)
+          .maybeSingle()
+          .then(({ data }) => {
+            if (!cancelled && data) setDbCompany(data);
+          });
+      }
+
+      if (isRealFullDossier(latest)) return;
+
+      setEnriching(true);
       try {
-        const res = await enrichSinglePerson(person.id, selectedClientId);
+        const res = await enrichSinglePerson(latest.id, selectedClientId, false);
         if (!cancelled && res.person) {
           latest = { ...latest, ...res.person };
           setCurr(latest);
@@ -86,7 +124,6 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
 
       if (cancelled) return;
 
-      // V1 Reoon backup: runs automatically whenever LeadOcean returned no verified email
       if (!latest.work_email && !latest.raw_data?.permutation_attempted) {
         setVerifyingReoon(true);
         try {
@@ -116,7 +153,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
       }
     };
 
-    autoEnrichAndVerify();
+    loadAndEnrich();
     return () => {
       cancelled = true;
     };
@@ -131,7 +168,39 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [Boolean(curr), onClose]);
 
-  const dossier = useMemo(() => (curr ? parsePersonDossier(curr, contextJob) : null), [curr, contextJob]);
+  const effectivePerson = useMemo(() => {
+    if (!curr) return null;
+    if (!dbCompany) return curr;
+    return {
+      ...curr,
+      company_name: curr.company_name || dbCompany.name,
+      company_domain: curr.company_domain || dbCompany.domain,
+      company_logo: curr.company_logo || dbCompany.logo_url,
+      company_description: curr.company_description || dbCompany.description,
+      company_headquarters: curr.company_headquarters || dbCompany.headquarters,
+      company_employee_range: curr.company_employee_range || dbCompany.employee_range,
+      company_industry: curr.company_industry || dbCompany.industry,
+      company_linkedin_headcount: curr.company_linkedin_headcount || dbCompany.linkedin_headcount,
+      company_linkedin_url: curr.company_linkedin_url || dbCompany.linkedin_url
+    } as Person;
+  }, [curr, dbCompany]);
+
+  const dossier = useMemo(
+    () => (effectivePerson ? parsePersonDossier(effectivePerson, contextJob) : null),
+    [effectivePerson, contextJob]
+  );
+
+  // Match rationale when opened from a job context
+  const matchRationale = useMemo(() => {
+    if (!curr || !contextJob) return null;
+    const tc = contextJob.ai_target_contacts || contextJob.jev_raw?.ai_target_contacts;
+    if (!tc) return null;
+    const all = [tc.primary, ...(tc.backups || [])].filter(Boolean) as Array<NonNullable<typeof tc.primary>>;
+    const hit = all.find(
+      (c) => c.person_id === curr.id || (curr.ai_ark_id && c.person_id === curr.ai_ark_id)
+    );
+    return hit?.reason || null;
+  }, [curr, contextJob]);
 
   if (!curr || !dossier) return null;
 
@@ -147,7 +216,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
   const handleDeepEnrich = async () => {
     setEnriching(true);
     try {
-      const res = await enrichSinglePerson(curr.id, selectedClientId);
+      const res = await enrichSinglePerson(curr.id, selectedClientId, true);
       if (res.person) {
         const merged = { ...curr, ...res.person };
         setCurr(merged);
@@ -229,6 +298,14 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
   };
 
   const primaryEmail = dossier.emails[0]?.email;
+  const g = dossier.company.headcountGrowth;
+  const hasGrowth =
+    g &&
+    (g.oneMonth !== undefined ||
+      g.threeMonths !== undefined ||
+      g.sixMonths !== undefined ||
+      g.oneYear !== undefined ||
+      g.twoYears !== undefined);
 
   return (
     <div
@@ -240,7 +317,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-4xl bg-white h-full shadow-2xl border-l border-amber-200/80 flex flex-col font-sans"
       >
-        {/* Top Sticky Header (V1 Style) */}
+        {/* Top Sticky Header */}
         <div className="px-6 py-4 border-b border-amber-200/80 bg-white flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center space-x-3.5 min-w-0">
             {dossier.avatarUrl ? (
@@ -251,21 +328,36 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
               />
             ) : (
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-100 to-amber-200/90 border border-amber-300/80 flex items-center justify-center text-amber-900 font-bold text-base font-mono shrink-0">
-                {(curr.first_name?.[0] || curr.full_name?.[0] || 'C')}
-                {(curr.last_name?.[0] || '')}
+                {curr.first_name?.[0] || curr.full_name?.[0] || 'C'}
+                {curr.last_name?.[0] || ''}
               </div>
             )}
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <h2 className="text-base font-bold text-[#1E293B] truncate">{curr.full_name}</h2>
-                {curr.work_email && curr.email_status === 'verified' && (
+                {(dossier.isVerifiedBadge || (curr.work_email && curr.email_status === 'verified')) && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
-                    <ShieldCheck className="w-3 h-3" /> Verified
+                    <CheckCircle2 className="w-3 h-3" /> Verified
                   </span>
                 )}
                 {dossier.isDecisionMaker && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200">
                     Decision Maker
+                  </span>
+                )}
+                {dossier.isHiring && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
+                    Hiring
+                  </span>
+                )}
+                {dossier.isOpenToWork && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Open to Work
+                  </span>
+                )}
+                {dossier.isPremium && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
+                    Premium
                   </span>
                 )}
               </div>
@@ -312,7 +404,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
           </div>
         </div>
 
-        {/* 2-Section V1 Navigation Bar (Person Details + Company Intel — zero AI Hooks / zero LinkedIn Feed) */}
+        {/* 2-Section Navigation Bar (Person Details + Company Intel ONLY) */}
         <div className="px-6 py-2.5 bg-white border-b border-amber-200/80 shrink-0">
           <div className="flex items-center space-x-2 max-w-md">
             <button
@@ -363,6 +455,20 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
 
           {activeSection === 'person' ? (
             <div className="space-y-6">
+              {/* AI Sourcing & Match Rationale (when opened from a job context) */}
+              {matchRationale && (
+                <div className="p-4 rounded-2xl bg-amber-50/40 border border-amber-200/80 shadow-2xs space-y-1.5">
+                  <div className="text-[10px] uppercase font-bold tracking-wider text-amber-900 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Sourcing &amp; Match Rationale</span>
+                    {contextJob?.title && (
+                      <span className="text-slate-500 font-normal normal-case">· {contextJob.title}</span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[#334155] leading-relaxed">{matchRationale}</p>
+                </div>
+              )}
+
               {/* Verified Contact Intelligence Card */}
               <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-4">
                 <div className="flex items-center justify-between border-b border-amber-100/80 pb-3">
@@ -421,7 +527,11 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                       </div>
                     ) : (
                       <div className="text-slate-500">
-                        {enriching ? 'Checking LeadOcean…' : verifyingReoon ? 'Checking Reoon…' : `Not found (${curr.email_status || 'unverified'})`}
+                        {enriching
+                          ? 'Checking LeadOcean…'
+                          : verifyingReoon
+                          ? 'Checking Reoon…'
+                          : `Not found (${curr.email_status || 'unverified'})`}
                       </div>
                     )}
                   </div>
@@ -524,12 +634,48 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                     </span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-white border border-amber-200/60">
-                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Location</span>
-                    <span className="font-semibold text-[#1E293B] mt-0.5 block truncate">
-                      {curr.location || '—'}
+                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Followers</span>
+                    <span className="font-semibold text-[#1E293B] mt-0.5 block">
+                      {dossier.followersCount ? dossier.followersCount.toLocaleString() : '—'}
                     </span>
                   </div>
                 </div>
+
+                {/* Career & Role Tenure Metrics */}
+                {(dossier.careerStartDate || dossier.roleTenureStartDate || dossier.companyTenureStartDate) && (
+                  <div className="pt-2 border-t border-amber-100/80 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {dossier.careerStartDate && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-amber-200/60">
+                        <span className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-amber-700" /> Career Start
+                        </span>
+                        <span className="text-xs font-bold text-slate-800 mt-0.5 block font-mono">
+                          {dossier.careerStartDate}
+                        </span>
+                      </div>
+                    )}
+                    {dossier.roleTenureStartDate && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-amber-200/60">
+                        <span className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-amber-700" /> In Current Title
+                        </span>
+                        <span className="text-xs font-bold text-slate-800 mt-0.5 block font-mono">
+                          Since {dossier.roleTenureStartDate}
+                        </span>
+                      </div>
+                    )}
+                    {dossier.companyTenureStartDate && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-amber-200/60">
+                        <span className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-amber-700" /> At Current Employer
+                        </span>
+                        <span className="text-xs font-bold text-slate-800 mt-0.5 block font-mono">
+                          Since {dossier.companyTenureStartDate}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Executive Summary */}
@@ -558,12 +704,24 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                       <div key={i} className="p-4 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-2">
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center space-x-3 min-w-0">
-                            <div className="w-9 h-9 rounded-xl bg-white border border-amber-200/80 flex items-center justify-center text-amber-900 font-bold text-xs shrink-0 font-mono">
-                              {exp.company?.[0] || 'C'}
-                            </div>
+                            {exp.companyLogo ? (
+                              <img
+                                src={exp.companyLogo}
+                                alt={exp.company}
+                                className="w-9 h-9 rounded-xl object-contain bg-white p-1 border border-amber-200/80 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-xl bg-white border border-amber-200/80 flex items-center justify-center text-amber-900 font-bold text-xs shrink-0 font-mono">
+                                {exp.company?.[0] || 'C'}
+                              </div>
+                            )}
                             <div className="min-w-0">
-                              <span className="font-bold text-xs text-[#1E293B] block leading-snug">{exp.title}</span>
-                              <span className="text-[11px] font-semibold text-amber-900 block">{exp.company}</span>
+                              <span className="font-bold text-xs text-[#1E293B] block leading-snug">
+                                {exp.title}
+                              </span>
+                              <span className="text-[11px] font-semibold text-amber-900 block">
+                                {exp.company}
+                              </span>
                             </div>
                           </div>
                           <div className="text-right shrink-0 text-[10px] text-[#64748B] font-mono">
@@ -606,17 +764,34 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {dossier.educations.map((edu, idx) => (
-                      <div key={idx} className="p-3.5 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1">
-                        <span className="font-bold text-[#1E293B] block">{edu.schoolName}</span>
+                      <div key={idx} className="p-3.5 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1.5">
+                        <div className="flex items-center gap-2.5">
+                          {edu.logo && (
+                            <img
+                              src={edu.logo}
+                              alt={edu.schoolName}
+                              className="w-7 h-7 rounded-lg object-contain bg-white border border-amber-200/70 p-0.5 shrink-0"
+                            />
+                          )}
+                          <span className="font-bold text-[#1E293B] block">{edu.schoolName}</span>
+                        </div>
                         {(edu.degreeName || edu.fieldOfStudy) && (
                           <div className="text-slate-600 font-medium text-[11px]">
                             {[edu.degreeName, edu.fieldOfStudy].filter(Boolean).join(' • ')}
                           </div>
                         )}
+                        {edu.grade && (
+                          <span className="text-[10px] font-mono text-emerald-700 block">Grade: {edu.grade}</span>
+                        )}
                         {(edu.startDate || edu.endDate) && (
                           <span className="text-[10px] text-slate-400 font-mono block">
                             {edu.startDate || ''} {edu.startDate && edu.endDate ? '–' : ''} {edu.endDate || ''}
                           </span>
+                        )}
+                        {edu.description && (
+                          <p className="text-[10px] text-slate-500 leading-relaxed pt-1 border-t border-slate-200/60">
+                            {edu.description}
+                          </p>
                         )}
                       </div>
                     ))}
@@ -659,7 +834,14 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                     {dossier.certifications.map((cert, idx) => (
                       <div key={idx} className="p-3.5 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1">
                         <span className="font-bold text-[#1E293B] block">{cert.name}</span>
-                        {cert.authority && <span className="text-amber-900 font-semibold text-[11px] block">{cert.authority}</span>}
+                        {cert.authority && (
+                          <span className="text-amber-900 font-semibold text-[11px] block">{cert.authority}</span>
+                        )}
+                        {cert.licenseNumber && (
+                          <span className="text-[10px] font-mono text-slate-500 block">
+                            License: {cert.licenseNumber}
+                          </span>
+                        )}
                         {cert.date && <span className="text-[10px] text-slate-400 font-mono block">{cert.date}</span>}
                       </div>
                     ))}
@@ -667,43 +849,209 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                 </div>
               )}
 
-              {/* Languages */}
-              {dossier.languages.length > 0 && (
+              {/* Projects, Publications, Patents & Honors */}
+              {(dossier.projects.length > 0 ||
+                dossier.publications.length > 0 ||
+                dossier.patents.length > 0 ||
+                dossier.awards.length > 0) && (
+                <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-4">
+                  <div className="flex items-center space-x-2 border-b border-amber-100/80 pb-3">
+                    <Layers className="w-4 h-4 text-amber-700" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-950">
+                      Projects, Publications, Patents &amp; Honors
+                    </h3>
+                  </div>
+
+                  {dossier.projects.length > 0 && (
+                    <div className="space-y-2">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Projects ({dossier.projects.length})
+                      </span>
+                      <div className="space-y-2">
+                        {dossier.projects.map((proj, idx) => (
+                          <div key={idx} className="p-3 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1">
+                            <span className="font-bold text-[#1E293B] block">{proj.title}</span>
+                            {proj.description && (
+                              <p className="text-[11px] text-[#475569] leading-relaxed">{proj.description}</p>
+                            )}
+                            {(proj.startDate || proj.endDate) && (
+                              <span className="text-[10px] text-slate-400 font-mono block">
+                                {proj.startDate || ''} – {proj.endDate || ''}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {dossier.publications.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-amber-100/60">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Publications ({dossier.publications.length})
+                      </span>
+                      <div className="space-y-2">
+                        {dossier.publications.map((pub, idx) => (
+                          <div key={idx} className="p-3 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1">
+                            <span className="font-bold text-[#1E293B] block">{pub.name}</span>
+                            {pub.publisher && <span className="text-slate-600 block text-[11px]">{pub.publisher}</span>}
+                            {pub.date && <span className="text-[10px] text-slate-400 font-mono block">{pub.date}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {dossier.patents.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-amber-100/60">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 flex items-center gap-1">
+                        <FileCode2 className="w-3 h-3 text-amber-700" />
+                        <span>Patents ({dossier.patents.length})</span>
+                      </span>
+                      <div className="space-y-2">
+                        {dossier.patents.map((pat, idx) => (
+                          <div key={idx} className="p-3 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1">
+                            <span className="font-bold text-[#1E293B] block">{pat.title}</span>
+                            {(pat.issuer || pat.number) && (
+                              <span className="text-slate-600 block text-[11px] font-mono">
+                                {[pat.issuer, pat.number].filter(Boolean).join(' • ')}
+                              </span>
+                            )}
+                            {pat.description && <p className="text-[11px] text-slate-600">{pat.description}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {dossier.awards.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-amber-100/60">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Honors &amp; Awards ({dossier.awards.length})
+                      </span>
+                      <div className="space-y-2">
+                        {dossier.awards.map((aw, idx) => (
+                          <div key={idx} className="p-3 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1">
+                            <span className="font-bold text-[#1E293B] block">{aw.title}</span>
+                            {aw.issuer && (
+                              <span className="text-amber-900 font-medium text-[11px] block">{aw.issuer}</span>
+                            )}
+                            {aw.description && <p className="text-[11px] text-slate-600">{aw.description}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Courses & Organizations */}
+              {(dossier.courses.length > 0 || dossier.organizations.length > 0) && (
+                <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-4">
+                  {dossier.courses.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center space-x-2">
+                        <BookOpen className="w-4 h-4 text-amber-700" />
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-amber-950">
+                          Courses ({dossier.courses.length})
+                        </h3>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {dossier.courses.map((c, idx) => (
+                          <span
+                            key={idx}
+                            className="px-2.5 py-1 rounded-lg bg-slate-50 border border-amber-200/60 text-slate-800"
+                          >
+                            {c.name}
+                            {c.number ? ` (${c.number})` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {dossier.organizations.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-amber-100/60">
+                      <div className="flex items-center space-x-2">
+                        <Users className="w-4 h-4 text-amber-700" />
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-amber-950">
+                          Organizations ({dossier.organizations.length})
+                        </h3>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {dossier.organizations.map((org, idx) => (
+                          <div key={idx} className="p-3 rounded-xl bg-slate-50/60 border border-amber-200/60">
+                            <div className="font-bold text-[#1E293B]">{org.name}</div>
+                            {org.position && <div className="text-[11px] text-amber-900">{org.position}</div>}
+                            {(org.startDate || org.endDate) && (
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                {org.startDate || ''} – {org.endDate || 'Present'}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Languages with Proficiency */}
+              {dossier.languagesDetailed.length > 0 && (
                 <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-3">
                   <div className="flex items-center space-x-2 border-b border-amber-100/80 pb-3">
                     <Globe className="w-4 h-4 text-amber-700" />
                     <h3 className="text-xs font-bold uppercase tracking-wider text-amber-950">
-                      Languages ({dossier.languages.length})
+                      Languages ({dossier.languagesDetailed.length})
                     </h3>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {dossier.languages.map((lang, idx) => (
-                      <span
+                    {dossier.languagesDetailed.map((lang, idx) => (
+                      <div
                         key={idx}
-                        className="px-3 py-1 rounded-xl bg-slate-50 border border-amber-200/60 font-semibold text-[#1E293B] capitalize"
+                        className="px-3 py-1.5 rounded-xl bg-slate-50 border border-amber-200/60 flex items-center gap-2"
                       >
-                        {lang}
-                      </span>
+                        <span className="font-bold text-[#1E293B] capitalize">{lang.name}</span>
+                        {lang.proficiency && (
+                          <span className="text-[10px] text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded font-medium">
+                            {lang.proficiency}
+                          </span>
+                        )}
+                      </div>
                     ))}
                   </div>
                 </div>
               )}
 
-              {/* Awards */}
-              {dossier.awards.length > 0 && (
+              {/* Volunteer Experiences */}
+              {dossier.volunteerExperiences.length > 0 && (
                 <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-3">
                   <div className="flex items-center space-x-2 border-b border-amber-100/80 pb-3">
-                    <Award className="w-4 h-4 text-amber-700" />
+                    <HeartHandshake className="w-4 h-4 text-amber-700" />
                     <h3 className="text-xs font-bold uppercase tracking-wider text-amber-950">
-                      Honors &amp; Awards ({dossier.awards.length})
+                      Volunteer Experience ({dossier.volunteerExperiences.length})
                     </h3>
                   </div>
-                  <div className="space-y-2">
-                    {dossier.awards.map((aw, idx) => (
-                      <div key={idx} className="p-3 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1">
-                        <span className="font-bold text-[#1E293B] block">{aw.title}</span>
-                        {aw.issuer && <span className="text-amber-900 font-medium text-[11px] block">{aw.issuer}</span>}
-                        {aw.description && <p className="text-[11px] text-slate-600">{aw.description}</p>}
+                  <div className="space-y-2.5">
+                    {dossier.volunteerExperiences.map((vol, idx) => (
+                      <div key={idx} className="p-3.5 rounded-xl bg-slate-50/60 border border-amber-200/60 space-y-1">
+                        <div className="flex items-start justify-between">
+                          <div>
+                            <span className="font-bold text-[#1E293B] block">{vol.role}</span>
+                            <span className="text-amber-900 font-semibold text-[11px] block">{vol.company}</span>
+                          </div>
+                          {(vol.startDate || vol.endDate) && (
+                            <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                              {vol.startDate || ''} – {vol.endDate || 'Present'}
+                            </span>
+                          )}
+                        </div>
+                        {vol.cause && <span className="text-[10px] text-slate-500 block">Cause: {vol.cause}</span>}
+                        {vol.description && (
+                          <p className="text-[11px] text-[#475569] leading-relaxed pt-1 border-t border-amber-100/60 whitespace-pre-line">
+                            {vol.description}
+                          </p>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -711,47 +1059,87 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
               )}
             </div>
           ) : (
-            /* SECTION 2: COMPANY INTEL */
+            /* SECTION 2: RICH COMPANY INTEL */
             <div className="space-y-6">
+              {/* Master Company Header Card */}
               <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-4">
-                <div className="flex items-center justify-between border-b border-amber-100/80 pb-4">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200/80 flex items-center justify-center text-amber-800">
-                      <Building2 className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-base font-bold text-[#1E293B]">{dossier.company.name || 'Company'}</h3>
-                      {dossier.company.domain && (
-                        <a
-                          href={`https://${dossier.company.domain}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-amber-800 hover:underline font-mono inline-flex items-center gap-1"
-                        >
-                          <span>{dossier.company.domain}</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-amber-100/80 pb-4">
+                  <div className="flex items-center space-x-3.5 min-w-0">
+                    {dossier.company.logo ? (
+                      <img
+                        src={dossier.company.logo}
+                        alt={dossier.company.name || 'Company'}
+                        className="w-12 h-12 rounded-2xl object-contain bg-white p-1 border border-amber-200/80 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200/80 flex items-center justify-center text-amber-800 shrink-0">
+                        <Building2 className="w-6 h-6" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <h3 className="text-base font-bold text-[#1E293B] truncate">
+                        {dossier.company.name || 'Company'}
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] mt-0.5">
+                        {dossier.company.domain && (
+                          <a
+                            href={dossier.company.website || `https://${dossier.company.domain}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-amber-800 hover:underline font-mono inline-flex items-center gap-1"
+                          >
+                            <span>{dossier.company.domain}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        {dossier.company.foundedYear && (
+                          <>
+                            <span>•</span>
+                            <span>Founded {dossier.company.foundedYear}</span>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
-                  {dossier.company.linkedinUrl && (
-                    <a
-                      href={dossier.company.linkedinUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1.5 rounded-xl bg-[#F0F7FE] text-[#0A66C2] border border-[#D0E8FD] font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <Linkedin className="w-3.5 h-3.5" />
-                      <span>LinkedIn</span>
-                    </a>
-                  )}
+
+                  <div className="flex items-center gap-2">
+                    {dossier.company.linkedinUrl && (
+                      <a
+                        href={dossier.company.linkedinUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-xl bg-[#F0F7FE] text-[#0A66C2] border border-[#D0E8FD] font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Linkedin className="w-3.5 h-3.5" />
+                        <span>LinkedIn</span>
+                      </a>
+                    )}
+                    {dossier.company.crunchbaseUrl && (
+                      <a
+                        href={dossier.company.crunchbaseUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-amber-200/60 text-amber-800 font-bold font-mono"
+                        title="Crunchbase Profile"
+                      >
+                        CB
+                      </a>
+                    )}
+                  </div>
                 </div>
 
                 {dossier.company.description && (
                   <p className="text-[#334155] leading-relaxed">{dossier.company.description}</p>
                 )}
+              </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              {/* Core Firmographics & Financial Intelligence */}
+              <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950 border-b border-amber-100/80 pb-3">
+                  Core Firmographics &amp; Financial Intelligence
+                </h4>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                   <div className="p-3 rounded-xl bg-slate-50/70 border border-amber-200/60">
                     <span className="text-[10px] text-slate-500 block uppercase font-bold">Total Staff</span>
                     <span className="font-bold text-[#1E293B] mt-0.5 block">
@@ -760,20 +1148,173 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                         : dossier.company.employeeRange || 'Not specified'}
                     </span>
                   </div>
+
                   <div className="p-3 rounded-xl bg-slate-50/70 border border-amber-200/60">
                     <span className="text-[10px] text-slate-500 block uppercase font-bold">Industry</span>
                     <span className="font-bold text-[#1E293B] mt-0.5 block truncate">
                       {dossier.company.industry || 'Technology'}
                     </span>
                   </div>
+
                   <div className="p-3 rounded-xl bg-slate-50/70 border border-amber-200/60">
-                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Headquarters</span>
-                    <span className="font-bold text-[#1E293B] mt-0.5 block truncate">
-                      {dossier.company.headquarters || '—'}
+                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Annual Revenue</span>
+                    <span className="font-bold text-emerald-800 mt-0.5 block">
+                      {dossier.company.revenue || 'Not disclosed'}
                     </span>
                   </div>
+
+                  <div className="p-3 rounded-xl bg-slate-50/70 border border-amber-200/60">
+                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Est. IT Spend</span>
+                    <span className="font-bold text-[#1E293B] mt-0.5 block">
+                      {dossier.company.itSpend ? `$${(dossier.company.itSpend / 1e6).toFixed(1)}M/yr` : '—'}
+                    </span>
+                  </div>
+
+                  {dossier.company.totalFunding !== undefined && (
+                    <div className="p-3 rounded-xl bg-slate-50/70 border border-amber-200/60">
+                      <span className="text-[10px] text-slate-500 block uppercase font-bold">Total Funding</span>
+                      <span className="font-bold text-[#1E293B] mt-0.5 block">
+                        ${(dossier.company.totalFunding / 1e6).toFixed(1)}M
+                      </span>
+                    </div>
+                  )}
+
+                  {dossier.company.ipoTicker && (
+                    <div className="p-3 rounded-xl bg-slate-50/70 border border-amber-200/60">
+                      <span className="text-[10px] text-slate-500 block uppercase font-bold">IPO Ticker</span>
+                      <span className="font-bold text-[#1E293B] font-mono mt-0.5 block">
+                        {dossier.company.ipoTicker}
+                      </span>
+                    </div>
+                  )}
+
+                  {dossier.company.headquarters && (
+                    <div className="p-3 rounded-xl bg-slate-50/70 border border-amber-200/60 col-span-2">
+                      <span className="text-[10px] text-slate-500 block uppercase font-bold">Headquarters</span>
+                      <span className="font-bold text-[#1E293B] mt-0.5 block truncate">
+                        {dossier.company.headquarters}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
+
+              {/* Headcount Growth Trajectory */}
+              {hasGrowth && g && (
+                <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-3">
+                  <div className="flex items-center space-x-2 border-b border-amber-100/80 pb-3">
+                    <TrendingUp className="w-4 h-4 text-amber-700" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950">
+                      Headcount Growth Trajectory
+                    </h4>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    {(
+                      [
+                        ['1 Month', g.oneMonth],
+                        ['3 Months', g.threeMonths],
+                        ['6 Months', g.sixMonths],
+                        ['1 Year', g.oneYear],
+                        ['2 Years', g.twoYears]
+                      ] as const
+                    )
+                      .filter(([, val]) => val !== undefined)
+                      .map(([label, val]) => (
+                        <div key={label} className="p-3 rounded-xl bg-slate-50/70 border border-amber-200/60 text-center">
+                          <span className="text-[10px] text-slate-500 uppercase font-bold block">{label}</span>
+                          <span
+                            className={`font-bold font-mono text-sm block mt-1 ${
+                              (val as number) >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {(val as number) >= 0 ? '+' : ''}
+                            {val}%
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Tech Stack Badges */}
+              {dossier.company.techStack && dossier.company.techStack.length > 0 && (
+                <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-3">
+                  <div className="flex items-center space-x-2 border-b border-amber-100/80 pb-3">
+                    <Code2 className="w-4 h-4 text-amber-700" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950">
+                      Detected Enterprise Tech Stack ({dossier.company.techStack.length})
+                    </h4>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-56 overflow-y-auto">
+                    {dossier.company.techStack.map((t, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2.5 py-1 rounded-lg text-xs font-mono bg-slate-50 text-slate-800 border border-amber-200/60"
+                        title={t.category ? `Category: ${t.category}` : undefined}
+                      >
+                        {t.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Corporate Acquisitions */}
+              {dossier.company.acquisitions && dossier.company.acquisitions.length > 0 && (
+                <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-3">
+                  <div className="flex items-center space-x-2 border-b border-amber-100/80 pb-3">
+                    <DollarSign className="w-4 h-4 text-amber-700" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950">
+                      Corporate Acquisitions ({dossier.company.acquisitions.length})
+                    </h4>
+                  </div>
+                  <div className="space-y-2">
+                    {dossier.company.acquisitions.map((acq, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3.5 rounded-xl bg-slate-50/60 border border-amber-200/60 flex items-center justify-between"
+                      >
+                        <div>
+                          <span className="font-bold text-[#1E293B] block">{acq.name}</span>
+                          {acq.announcedAt && (
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              Announced {acq.announcedAt}
+                            </span>
+                          )}
+                        </div>
+                        {acq.price !== undefined && (
+                          <span className="font-mono font-bold text-amber-900 bg-amber-50 px-2 py-0.5 rounded border border-amber-200/60">
+                            ${(acq.price / 1e6).toFixed(1)}M
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Global Locations */}
+              {dossier.company.globalLocations && dossier.company.globalLocations.length > 0 && (
+                <div className="p-5 rounded-2xl bg-white border border-amber-200/80 shadow-2xs space-y-3">
+                  <div className="flex items-center space-x-2 border-b border-amber-100/80 pb-3">
+                    <Globe className="w-4 h-4 text-amber-700" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950">
+                      Global Locations &amp; Hubs ({dossier.company.globalLocations.length})
+                    </h4>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {dossier.company.globalLocations.map((locStr, idx) => (
+                      <span
+                        key={idx}
+                        className="px-3 py-1 rounded-xl bg-slate-50 border border-amber-200/60 font-medium text-slate-700 flex items-center gap-1.5"
+                      >
+                        <MapPin className="w-3 h-3 text-slate-400" />
+                        <span>{locStr}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

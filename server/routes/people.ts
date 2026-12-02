@@ -6,6 +6,12 @@ import { scanCompanyRosterServer, enrichSinglePersonLeadOcean, unlockPersonMobil
 import { verifyPersonEmailOnServer } from '../services/emailVerifier.ts';
 import { fetchViaResidentialProxy, nextBotUserAgent } from '../services/residentialProxy.ts';
 import { extractLinkedInPostsFromHtml } from '../../shared/linkedinPostsExtractor.ts';
+import type {
+  CreditLedgerAnalyticsResponse,
+  CreditLedgerClientBreakdown,
+  CreditLedgerEntryRow,
+  IngestionSettings
+} from '../../shared/types.ts';
 
 export const peopleRouter = Router();
 
@@ -17,14 +23,20 @@ peopleRouter.post('/people/roster', async (req: AuthedRequest, res) => {
   }
   const clientId = resolveScopedClientId(req, req.body?.clientId);
   const forceRefresh = req.authUser?.role === 'super_admin' && Boolean(req.body?.forceRefresh);
-  const result = await scanCompanyRosterServer(companyId, { clientId, forceRefresh });
+  const ingestionSettings = req.body?.ingestionSettings as IngestionSettings | undefined;
+  const result = await scanCompanyRosterServer(companyId, {
+    clientId,
+    forceRefresh,
+    ingestionSettings
+  });
   res.json(result);
 });
 
 peopleRouter.post('/people/:id/enrich', async (req: AuthedRequest, res) => {
   const personId = String(req.params.id || '').trim();
   const clientId = resolveScopedClientId(req, req.body?.clientId);
-  const result = await enrichSinglePersonLeadOcean(personId, clientId);
+  const forceRefresh = Boolean(req.body?.forceRefresh);
+  const result = await enrichSinglePersonLeadOcean(personId, clientId, { forceRefresh });
   if (!result.success) {
     res.status(400).json(result);
     return;
@@ -159,10 +171,184 @@ peopleRouter.all('/people/linkedin-posts', async (req, res) => {
   }
 });
 
+peopleRouter.get('/credit-ledger', async (req: AuthedRequest, res) => {
+  try {
+    const rawClientParam = String(req.query.clientId || '').trim();
+    const requestedClientId = rawClientParam && rawClientParam !== 'all' ? rawClientParam : undefined;
+    const scopedClientId = resolveScopedClientId(req, requestedClientId);
+
+    const providerParam = String(req.query.provider || '').trim().toLowerCase();
+    const providerFilter = providerParam && providerParam !== 'all' ? providerParam : null;
+
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(String(req.query.pageSize || '25'), 10) || 25));
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
+
+    const supabase = getServiceSupabase();
+
+    // 1. Paginated audit rows
+    let rowsQuery = supabase
+      .from('api_credit_ledger')
+      .select('*, clients(name)', { count: 'exact' });
+
+    if (scopedClientId) rowsQuery = rowsQuery.eq('client_id', scopedClientId);
+    if (providerFilter) rowsQuery = rowsQuery.eq('provider', providerFilter);
+
+    const { data: pageData, count, error: pageErr } = await rowsQuery
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    if (pageErr) {
+      res.status(500).json({ error: pageErr.message });
+      return;
+    }
+
+    const rows: CreditLedgerEntryRow[] = (pageData || []).map((d: any) => ({
+      id: d.id,
+      client_id: d.client_id ?? null,
+      client_name: d.clients?.name || (d.client_id ? 'Unknown' : 'Admin / System'),
+      provider: d.provider,
+      operation: d.operation,
+      credits_used: Number(d.credits_used) || 0,
+      cost_usd: Number(d.cost_usd) || 0,
+      target_name: d.target_name ?? null,
+      target_email: d.target_email ?? null,
+      target_domain: d.target_domain ?? null,
+      person_id: d.person_id ?? null,
+      company_id: d.company_id ?? null,
+      status: d.status,
+      created_at: d.created_at
+    }));
+
+    // 2. Aggregate full ledger history (paginated in 1000-row chunks; never capped at 200)
+    const { data: clientsData } = await supabase.from('clients').select('id, name');
+    const clientNameMap = new Map<string, string>();
+    for (const c of clientsData || []) {
+      clientNameMap.set(c.id, c.name);
+    }
+
+    const breakdownMap = new Map<string, CreditLedgerClientBreakdown>();
+    const ADMIN_KEY = 'admin_internal';
+
+    if (!scopedClientId) {
+      for (const [id, name] of clientNameMap.entries()) {
+        breakdownMap.set(id, {
+          clientId: id,
+          clientName: name,
+          leadoceanUnlocks: 0,
+          companyScans: 0,
+          reoonPermutations: 0,
+          cacheHits: 0,
+          totalCredits: 0,
+          totalCostUsd: 0,
+          lastActivityAt: null
+        });
+      }
+      breakdownMap.set(ADMIN_KEY, {
+        clientId: ADMIN_KEY,
+        clientName: 'Admin / System Internal',
+        leadoceanUnlocks: 0,
+        companyScans: 0,
+        reoonPermutations: 0,
+        cacheHits: 0,
+        totalCredits: 0,
+        totalCostUsd: 0,
+        lastActivityAt: null
+      });
+    }
+
+    let totalCredits = 0;
+    let totalCostUsd = 0;
+    let cacheHits = 0;
+    let aggOffset = 0;
+    const AGG_CHUNK = 1000;
+
+    while (true) {
+      let aggQuery = supabase
+        .from('api_credit_ledger')
+        .select('client_id, provider, operation, credits_used, cost_usd, status, created_at')
+        .order('created_at', { ascending: false })
+        .range(aggOffset, aggOffset + AGG_CHUNK - 1);
+
+      if (scopedClientId) aggQuery = aggQuery.eq('client_id', scopedClientId);
+      if (providerFilter) aggQuery = aggQuery.eq('provider', providerFilter);
+
+      const { data: chunk, error: aggErr } = await aggQuery;
+      if (aggErr || !chunk || chunk.length === 0) break;
+
+      for (const r of chunk) {
+        const credits = Number(r.credits_used) || 0;
+        const cost = Number(r.cost_usd) || 0;
+        const isCache =
+          r.provider === 'cache' || r.operation === 'cache_reveal' || r.status === 'cached';
+
+        totalCredits += credits;
+        totalCostUsd += cost;
+        if (isCache) cacheHits += 1;
+
+        const cKey = r.client_id || ADMIN_KEY;
+        if (!breakdownMap.has(cKey)) {
+          breakdownMap.set(cKey, {
+            clientId: cKey,
+            clientName: r.client_id ? clientNameMap.get(cKey) || 'Unknown Account' : 'Admin / System Internal',
+            leadoceanUnlocks: 0,
+            companyScans: 0,
+            reoonPermutations: 0,
+            cacheHits: 0,
+            totalCredits: 0,
+            totalCostUsd: 0,
+            lastActivityAt: null
+          });
+        }
+
+        const entry = breakdownMap.get(cKey)!;
+        if (!entry.lastActivityAt) entry.lastActivityAt = r.created_at;
+        entry.totalCredits += credits;
+        entry.totalCostUsd += cost;
+
+        if (isCache) {
+          entry.cacheHits += 1;
+        } else if (r.provider === 'leadocean' || r.provider === 'ai_ark') {
+          if (r.operation === 'company_roster_scan') entry.companyScans += 1;
+          else entry.leadoceanUnlocks += 1;
+        } else if (r.provider === 'reoon') {
+          entry.reoonPermutations += 1;
+        }
+      }
+
+      if (chunk.length < AGG_CHUNK) break;
+      aggOffset += AGG_CHUNK;
+    }
+
+    const clientBreakdown = Array.from(breakdownMap.values())
+      .map((b) => ({ ...b, totalCostUsd: Number(b.totalCostUsd.toFixed(4)) }))
+      .sort((a, b) => b.totalCredits + b.cacheHits - (a.totalCredits + a.cacheHits));
+
+    const payload: CreditLedgerAnalyticsResponse = {
+      rows,
+      total: count || 0,
+      page,
+      pageSize,
+      summary: {
+        totalCredits,
+        totalCostUsd: Number(totalCostUsd.toFixed(4)),
+        cacheHits,
+        cacheSavingsUsd: Number((cacheHits * 0.05).toFixed(2))
+      },
+      clientBreakdown
+    };
+
+    res.json(payload);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load credit ledger' });
+  }
+});
+
 peopleRouter.get('/credit-ledger/balances', async (_req, res) => {
   const env = getServerEnv();
   const out: Record<string, any> = {
-    leadocean: { ok: false },
+    leadocean: { ok: false, remainingCredits: null },
     reoon: { ok: false }
   };
 
@@ -172,7 +358,17 @@ peopleRouter.get('/credit-ledger/balances', async (_req, res) => {
         headers: { 'x-api-key': env.LEADOCEAN_API_KEY }
       });
       if (r.ok) {
-        out.leadocean = { ok: true, data: await r.json() };
+        const data = (await r.json()) as any;
+        const remainingCredits =
+          data?.credits ??
+          data?.remaining_credits ??
+          data?.balance ??
+          data?.data?.credits ??
+          data?.data?.remaining_credits ??
+          data?.data?.balance ??
+          data?.enrichment_credits ??
+          null;
+        out.leadocean = { ok: true, remainingCredits, data };
       }
     } catch {}
   }

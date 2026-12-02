@@ -21,6 +21,108 @@ export interface AuthUser {
   avatarUrl?: string;
 }
 
+export interface IngestionSettings {
+  maxContactsPerCompany: number;
+  includeSeniorities: string[];
+  excludeSeniorities: string[];
+  filterMode?: 'exclude' | 'include' | 'none';
+}
+
+export type AiPortalId = 'openai' | 'deepseek' | 'openrouter' | 'bitdeer' | 'deepinfra';
+
+export interface AiPortalTier {
+  tier: number;
+  portal: AiPortalId;
+  model: string;
+  enabled: boolean;
+  label?: string;
+}
+
+export interface AiPriorityCascadeConfig {
+  tiers: AiPortalTier[];
+  updated_at?: string;
+}
+
+export interface DailyRadarLastResult {
+  totalCompanies: number;
+  newJobsFound: number;
+  errorsCount: number;
+  durationSec: number;
+  finishedAt: string;
+  scannedCompanies?: number;
+  durationMs?: number;
+  completedAt?: string;
+  triggerSource?: string;
+  error?: string;
+}
+
+export interface DailyRadarSchedule {
+  enabled: boolean;
+  intervalHours: number;
+  status: 'idle' | 'running' | 'completed' | 'error';
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  lastResult?: DailyRadarLastResult | null;
+}
+
+export interface RadarSweepRun {
+  id: string;
+  trigger_source: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  total_companies: number;
+  batches_total: number;
+  batches_done: number;
+  new_jobs_found: number;
+  errors_count: number;
+  cursor_last_id?: string | null;
+  started_at: string;
+  finished_at?: string | null;
+  summary?: Record<string, any>;
+}
+
+export interface CreditLedgerEntryRow {
+  id: string;
+  client_id: string | null;
+  client_name?: string;
+  provider: string;
+  operation: string;
+  credits_used: number;
+  cost_usd: number;
+  target_name?: string | null;
+  target_email?: string | null;
+  target_domain?: string | null;
+  person_id?: string | null;
+  company_id?: string | null;
+  status: string;
+  created_at: string;
+}
+
+export interface CreditLedgerClientBreakdown {
+  clientId: string;
+  clientName: string;
+  leadoceanUnlocks: number;
+  companyScans: number;
+  reoonPermutations: number;
+  cacheHits: number;
+  totalCredits: number;
+  totalCostUsd: number;
+  lastActivityAt?: string | null;
+}
+
+export interface CreditLedgerAnalyticsResponse {
+  rows: CreditLedgerEntryRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  summary: {
+    totalCredits: number;
+    totalCostUsd: number;
+    cacheHits: number;
+    cacheSavingsUsd: number;
+  };
+  clientBreakdown: CreditLedgerClientBreakdown[];
+}
+
 export interface Client {
   id: string;
   name: string;
@@ -29,6 +131,7 @@ export interface Client {
   ai_api_key?: string | null;
   ai_model?: string | null;
   ai_settings?: Record<string, any>;
+  ingestion_settings?: IngestionSettings;
   monitored_people_count?: number;
   monitored_companies_count?: number;
   monitored_people_last_synced_at?: string | null;
@@ -66,6 +169,7 @@ export interface JobPoster {
 
 export interface AiTargetContact {
   person_id: string;
+  ai_ark_id?: string;
   name?: string;
   title: string;
   location?: string;
@@ -74,6 +178,7 @@ export interface AiTargetContact {
   reason: string;
   confidence: 'high' | 'medium' | 'low';
   work_email?: string | null;
+  email_status?: string | null;
   phone?: string | null;
   linkedin_url?: string | null;
   is_enriched?: boolean;
@@ -87,6 +192,7 @@ export interface AiTargetContactsResult {
   notes?: string;
   analyzed_at: string;
   model_used?: string;
+  used_ai?: boolean;
 }
 
 export interface MasterJob {
@@ -184,6 +290,12 @@ export interface Person {
   linkedin_url?: string;
   work_email?: string;
   email_status?: string;
+  headline?: string;
+  banner_url?: string;
+  connections_count?: number;
+  followers_count?: number;
+  in_pipeline?: boolean;
+  unlocked_at?: string;
   linkedin_posts?: LinkedInPost[];
   raw_data?: any;
   created_at: string;

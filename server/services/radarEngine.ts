@@ -22,12 +22,110 @@ export interface DailyRadarSchedule {
 }
 
 const DEFAULT_SCHEDULE: DailyRadarSchedule = {
-  enabled: false,
+  enabled: true,
   intervalHours: 24,
   status: 'idle',
   lastRunAt: null,
   nextRunAt: null
 };
+
+const STALE_SWEEP_MS = 15 * 60_000;
+let _isSweepRunning = false;
+
+async function mapWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (idx < items.length) {
+      const current = items[idx++];
+      if (current !== undefined) await fn(current);
+    }
+  });
+  await Promise.all(workers);
+}
+
+export async function recoverStuckRadarSweep(force = false): Promise<{ recovered: boolean; reason?: string }> {
+  if (_isSweepRunning) {
+    return { recovered: false, reason: 'Sweep is actively running in this process' };
+  }
+
+  const supabase = getServiceSupabase();
+  const [{ data: schedRow }, { data: lockRow }, { data: runningRuns }] = await Promise.all([
+    supabase.from('system_settings').select('value, updated_at').eq('key', 'daily_radar_schedule').maybeSingle(),
+    supabase.from('system_settings').select('value, updated_at').eq('key', 'radar_scan_lock').maybeSingle(),
+    supabase
+      .from('radar_sweep_runs')
+      .select('id, started_at')
+      .eq('status', 'running')
+      .order('started_at', { ascending: false })
+      .limit(10)
+  ]);
+
+  const schedVal = (schedRow?.value || {}) as Partial<DailyRadarSchedule>;
+  const lockVal = (lockRow?.value || {}) as { locked_by?: string | null; locked_at?: string | null };
+  const hasRunningStatus = schedVal.status === 'running';
+  const hasHeldLock = Boolean(lockVal.locked_by);
+  const hasRunningRows = Boolean(runningRuns && runningRuns.length > 0);
+
+  if (!hasRunningStatus && !hasHeldLock && !hasRunningRows) {
+    return { recovered: false, reason: 'No stuck sweep detected' };
+  }
+
+  const timestamps = [
+    schedRow?.updated_at ? Date.parse(schedRow.updated_at) : NaN,
+    lockRow?.updated_at ? Date.parse(lockRow.updated_at) : NaN,
+    lockVal.locked_at ? Date.parse(lockVal.locked_at) : NaN,
+    runningRuns?.[0]?.started_at ? Date.parse(runningRuns[0].started_at) : NaN
+  ].filter((t) => Number.isFinite(t));
+
+  const latestUpdateMs = timestamps.length > 0 ? Math.max(...timestamps) : 0;
+  const isStale = force || !latestUpdateMs || Date.now() - latestUpdateMs > STALE_SWEEP_MS;
+
+  if (!isStale) {
+    return { recovered: false, reason: 'Active sweep updated within the last 15 minutes' };
+  }
+
+  const nowIso = new Date().toISOString();
+  if (hasRunningStatus) {
+    const recoveredSchedule: DailyRadarSchedule = {
+      ...DEFAULT_SCHEDULE,
+      ...schedVal,
+      status: 'idle'
+    };
+    await supabase
+      .from('system_settings')
+      .upsert({ key: 'daily_radar_schedule', value: recoveredSchedule, updated_at: nowIso }, { onConflict: 'key' });
+  }
+
+  if (hasHeldLock) {
+    await supabase
+      .from('system_settings')
+      .upsert(
+        { key: 'radar_scan_lock', value: { locked_by: null, locked_at: null, expires_at: null }, updated_at: nowIso },
+        { onConflict: 'key' }
+      );
+  }
+
+  if (hasRunningRows && runningRuns) {
+    await supabase
+      .from('radar_sweep_runs')
+      .update({
+        status: 'failed',
+        finished_at: nowIso,
+        summary: { error: force ? 'Manually recovered stuck sweep' : 'Recovered stale sweep lock (>15m without update)' }
+      })
+      .in(
+        'id',
+        runningRuns.map((r) => r.id)
+      );
+  }
+
+  return { recovered: true };
+}
 
 export async function getScheduleConfig(): Promise<DailyRadarSchedule> {
   const supabase = getServiceSupabase();
@@ -37,14 +135,24 @@ export async function getScheduleConfig(): Promise<DailyRadarSchedule> {
     .eq('key', 'daily_radar_schedule')
     .maybeSingle();
 
-  return { ...DEFAULT_SCHEDULE, ...(data?.value || {}) };
+  const cfg: DailyRadarSchedule = { ...DEFAULT_SCHEDULE, ...(data?.value || {}) };
+  if (_isSweepRunning) {
+    return { ...cfg, status: 'running' };
+  }
+  if (cfg.status === 'running') {
+    const rec = await recoverStuckRadarSweep(false);
+    if (rec.recovered) {
+      return { ...cfg, status: 'idle' };
+    }
+  }
+  return cfg;
 }
 
 export async function saveScheduleConfig(patch: Partial<DailyRadarSchedule>): Promise<DailyRadarSchedule> {
   const supabase = getServiceSupabase();
   const current = await getScheduleConfig();
   const next: DailyRadarSchedule = { ...current, ...patch };
-  if (patch.enabled === true && !next.nextRunAt) {
+  if (next.enabled === true && (!next.nextRunAt || patch.intervalHours !== undefined)) {
     next.nextRunAt = new Date(Date.now() + next.intervalHours * 3600_000).toISOString();
   }
   await supabase
@@ -64,7 +172,9 @@ async function scanBatchIds(numericIds: string[], maxPages = 5): Promise<{ jobs:
     let res = { status: 0, body: '' };
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        const fetched = await fetchViaResidentialProxy(url, { 'User-Agent': CHROME_UA }, undefined, 5, attempt > 1);
+        const fetched = await fetchViaResidentialProxy(url, { 'User-Agent': CHROME_UA }, undefined, 5, attempt > 1, {
+          retries: 1
+        });
         res = fetched;
         if (fetched.status === 200 && (fetched.body.includes('base-search-card') || fetched.body.trim().length > 400)) {
           break;
@@ -91,17 +201,49 @@ async function scanBatchIds(numericIds: string[], maxPages = 5): Promise<{ jobs:
 }
 
 /**
+ * Backfill pass: classify (and hydrate when needed) up to `max` recent ACTIVE jobs
+ * that are missing JEV classification or missing description within the last 14 days.
+ */
+export async function backfillUnclassifiedJobsServer(max = 20): Promise<number> {
+  const supabase = getServiceSupabase();
+  const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 3600_000).toISOString();
+  const { data: jobs, error } = await supabase
+    .from('master_jobs')
+    .select('id, linkedin_job_id, title, company_name, location, description')
+    .eq('status', 'ACTIVE')
+    .or(`jev_classified_at.is.null,and(description.is.null,created_at.gt.${fourteenDaysAgo})`)
+    .order('created_at', { ascending: false })
+    .limit(max);
+
+  if (error || !jobs || jobs.length === 0) {
+    if (error) console.warn('[RadarEngine] Backfill query failed:', error.message);
+    return 0;
+  }
+
+  let classified = 0;
+  await mapWithConcurrency(jobs, 5, async (job) => {
+    const ok = await hydrateAndClassifyJobOnServer(job);
+    if (ok) classified++;
+  });
+  return classified;
+}
+
+/**
  * 1M-Company Ready Daily Radar Engine:
  * - Cursor-based keyset pagination (never loads 1M rows into RAM)
  * - Concurrent worker pool (default 15 parallel 50-ID batches via DataImpulse)
  * - Adaptive batch splitting if a 50-ID batch hits LinkedIn's 50-result cap
- * - Stage 2 targeted hydration, gpt-6-luna classification, and LeadOcean roster (respecting cooldown locks)
- * - Checkpoints progress in radar_sweep_runs
+ * - Stage 2 targeted hydration, gpt-6-luna classification (concurrency 5), and LeadOcean roster (respecting cooldown locks)
+ * - Checkpoints progress in radar_sweep_runs & runs backfillUnclassifiedJobsServer(20)
  */
 export async function executeDailyRadarScan(
   triggerSource = 'scheduled',
   options: { concurrency?: number; maxCompaniesPerRun?: number } = {}
 ): Promise<{ success: boolean; reason?: string; runId?: string; totalCompanies?: number; newJobsFound?: number }> {
+  if (_isSweepRunning) {
+    return { success: false, reason: 'ALREADY_RUNNING' };
+  }
+
   const supabase = getServiceSupabase();
   const workerId = `radar_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -113,12 +255,28 @@ export async function executeDailyRadarScan(
     return { success: false, reason: 'ALREADY_RUNNING_ON_WORKER' };
   }
 
+  _isSweepRunning = true;
   const startTime = Date.now();
   await saveScheduleConfig({ status: 'running' });
 
+  const DB_PAGE_SIZE = 2500;
+  const BATCH_SIZE = 50;
+  const CONCURRENCY = Math.min(Math.max(options.concurrency ?? 15, 1), 40);
+
+  const { count: eligibleCount } = await supabase
+    .from('master_companies')
+    .select('id', { count: 'exact', head: true })
+    .eq('status', 'active_pool')
+    .not('linkedin_company_id', 'is', null);
+
+  const cappedTotal = options.maxCompaniesPerRun
+    ? Math.min(eligibleCount ?? 0, options.maxCompaniesPerRun)
+    : (eligibleCount ?? 0);
+  const expectedBatchesTotal = Math.ceil(cappedTotal / BATCH_SIZE);
+
   const { data: runRow } = await supabase
     .from('radar_sweep_runs')
-    .insert({ trigger_source: triggerSource, status: 'running' })
+    .insert({ trigger_source: triggerSource, status: 'running', batches_total: expectedBatchesTotal })
     .select('id')
     .single();
   const runId = runRow?.id as string | undefined;
@@ -129,19 +287,22 @@ export async function executeDailyRadarScan(
   let errorsCount = 0;
   let cursorId: string | null = null;
 
-  const CONCURRENCY = Math.min(Math.max(options.concurrency ?? 15, 1), 40);
-  const DB_PAGE_SIZE = 2500;
-  const BATCH_SIZE = 50;
-
   try {
     while (true) {
+      const remainingBudget = options.maxCompaniesPerRun
+        ? options.maxCompaniesPerRun - totalCompanies
+        : DB_PAGE_SIZE;
+      if (options.maxCompaniesPerRun && remainingBudget <= 0) break;
+
+      const pageLimit = options.maxCompaniesPerRun ? Math.min(DB_PAGE_SIZE, remainingBudget) : DB_PAGE_SIZE;
+
       let query = supabase
         .from('master_companies')
         .select('id, name, domain, linkedin_company_id')
         .eq('status', 'active_pool')
         .not('linkedin_company_id', 'is', null)
         .order('id', { ascending: true })
-        .limit(DB_PAGE_SIZE);
+        .limit(pageLimit);
 
       if (cursorId) query = query.gt('id', cursorId);
 
@@ -242,15 +403,14 @@ export async function executeDailyRadarScan(
 
                   if (inserted && inserted.length > 0) {
                     newJobsFound += inserted.length;
-                    // Stage 2: hydrate + classify new jobs & enqueue LeadOcean roster checks (deduped by company)
-                    const newCompanyIds = new Set<string>();
-                    for (const j of inserted) {
+                    // Stage 2: hydrate + classify new jobs with concurrency 5 & check LeadOcean rosters (deduped by company)
+                    await mapWithConcurrency(inserted, 5, async (j) => {
                       await hydrateAndClassifyJobOnServer(j);
-                      newCompanyIds.add(j.company_id);
-                    }
-                    for (const cid of newCompanyIds) {
+                    });
+                    const newCompanyIds = Array.from(new Set(inserted.map((j) => j.company_id).filter(Boolean)));
+                    await mapWithConcurrency(newCompanyIds, 3, async (cid) => {
                       await scanCompanyRosterServer(cid, { clientId: null });
-                    }
+                    });
                   }
                 }
               }
@@ -279,6 +439,7 @@ export async function executeDailyRadarScan(
           .from('radar_sweep_runs')
           .update({
             total_companies: totalCompanies,
+            batches_total: Math.max(expectedBatchesTotal, batchesDone),
             batches_done: batchesDone,
             new_jobs_found: newJobsFound,
             errors_count: errorsCount,
@@ -287,11 +448,20 @@ export async function executeDailyRadarScan(
           .eq('id', runId);
       }
 
+      // Refresh schedule heartbeat timestamp so long sweeps aren't mistaken for stale locks
+      await supabase
+        .from('system_settings')
+        .update({ updated_at: new Date().toISOString() })
+        .eq('key', 'daily_radar_schedule');
+
       if (options.maxCompaniesPerRun && totalCompanies >= options.maxCompaniesPerRun) {
         break;
       }
-      if (chunkCompanies.length < DB_PAGE_SIZE) break;
+      if (chunkCompanies.length < pageLimit) break;
     }
+
+    // Catch up older unclassified or missing-description ACTIVE jobs
+    await backfillUnclassifiedJobsServer(20);
 
     const durationSec = Math.round((Date.now() - startTime) / 1000);
     const finishedAt = new Date().toISOString();
@@ -308,7 +478,15 @@ export async function executeDailyRadarScan(
     if (runId) {
       await supabase
         .from('radar_sweep_runs')
-        .update({ status: 'completed', finished_at: finishedAt })
+        .update({
+          status: 'completed',
+          total_companies: totalCompanies,
+          batches_total: Math.max(expectedBatchesTotal, batchesDone),
+          batches_done: batchesDone,
+          new_jobs_found: newJobsFound,
+          errors_count: errorsCount,
+          finished_at: finishedAt
+        })
         .eq('id', runId);
     }
 
@@ -323,9 +501,12 @@ export async function executeDailyRadarScan(
     }
     return { success: false, reason: err?.message || 'Radar sweep failed', runId };
   } finally {
+    _isSweepRunning = false;
     await supabase.rpc('release_radar_scan_lock', { p_worker_id: workerId });
   }
 }
+
+export const runDailyRadarSweep = executeDailyRadarScan;
 
 let schedulerInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -334,8 +515,12 @@ export function startBackgroundScheduler(): void {
   const env = getServerEnv();
   const workerEnabled = env.AUTO_RADAR_WORKER_ENABLED === 'true';
 
+  if (workerEnabled) {
+    recoverStuckRadarSweep(false).catch(() => {});
+  }
+
   schedulerInterval = setInterval(async () => {
-    if (!workerEnabled) return;
+    if (!workerEnabled || _isSweepRunning) return;
     try {
       const cfg = await getScheduleConfig();
       if (!cfg.enabled || cfg.status === 'running') return;

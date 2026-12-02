@@ -3,10 +3,11 @@ import './LandingPage.css';
 
 interface LandingPageProps {
   onLoginClick: () => void;
+  onOpenConsole?: () => void;
   isLoggedIn?: boolean;
 }
 
-export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLoggedIn }) => {
+export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, onOpenConsole, isLoggedIn }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const eyeStageRef = useRef<HTMLDivElement>(null);
   const eyeImgWrapRef = useRef<HTMLDivElement>(null);
@@ -16,7 +17,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
   const platformRef = useRef<HTMLElement>(null);
   const mockRef = useRef<HTMLDivElement>(null);
 
-  // Platform active tab index: 0 = jobs, 1 = people, 2 = contact, 3 = outreach
+  // Platform active tab index: 0 = jobs, 1 = people, 2 = contact, 3 = exports
   const [activeTabIdx, setActiveTabIdx] = useState<number>(0);
 
   const tabsData = [
@@ -42,11 +43,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
       fr: 'Subject to source availability',
     },
     {
-      id: 'p-outreach',
-      label: 'Outreach',
-      title: 'Outreach: sequence draft',
-      fl: 'Written from the real opportunity',
-      fr: 'Review · edit · send',
+      id: 'p-exports',
+      label: 'Exports',
+      title: 'Exports: enriched CSV dossiers',
+      fl: '29-column verified CSV export',
+      fr: 'Ready for your CRM or dialer',
     },
   ];
 
@@ -318,7 +319,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
           <div className="nav-actions">
             <button
               type="button"
-              onClick={onLoginClick}
+              onClick={isLoggedIn && onOpenConsole ? onOpenConsole : onLoginClick}
               className="nav-cta"
               title="Access your agency talent console"
             >
@@ -348,7 +349,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
             </p>
             <p className="hero-sub">
               It watches your entire market 24/7. The moment a role goes live, your team gets the job spec, verified
-              hiring manager contacts (Email, LinkedIn &amp; Phone), and a personalized outreach draft ready to act upon &amp; much more.
+              hiring manager contacts (Email, LinkedIn &amp; Phone), and export-ready CSV dossiers ready to act upon &amp; much more.
             </p>
             <div className="hero-cta">
               <a className="btn btn-fill" href="https://cal.com/roihike/call" target="_blank" rel="noopener noreferrer">
@@ -425,7 +426,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
           <p>
             <span className="q1">“Spending Hours Searching For Opportunities”</span>
             <span className="mono">To</span>
-            <span className="q2">“Reaching The Right People. At The Right Time. With The Right Messages”</span>
+            <span className="q2">“Reaching The Right People. At The Right Time. With Verified Direct Contacts”</span>
           </p>
         </div>
       </section>
@@ -485,7 +486,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
               <div className="eyebrow">
                 <span className="mono">The mechanism</span>
               </div>
-              <h2>How your market becomes a pipeline.</h2>
+              <h2>How your market becomes booked mandates.</h2>
             </div>
           </div>
           <div className="river reveal">
@@ -534,14 +535,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
                 <div className="num">05</div>
                 <div className="body">
                   <h3>Multiple touch points</h3>
-                  <p>It extracts personal linkedin profile, verified direct-dial phone numbers and corporate emails with 98%+ deliverability, so you can do multi-channel outreach.</p>
+                  <p>It extracts personal LinkedIn profiles, verified direct-dial phone numbers and corporate emails with 98%+ deliverability, ready for immediate calls or CRM import.</p>
                 </div>
               </li>
               <li className="river-step">
                 <div className="num">06</div>
                 <div className="body">
-                  <h3>A message that starts warm</h3>
-                  <p>It arms you with bespoke, trigger-based outreach messages tailored specifically to the exact pain points, tech stacks, and requirements mentioned in the requisition.</p>
+                  <h3>Enriched dossiers, exported clean</h3>
+                  <p>Export any batch of live requisitions into a 29-column CSV pre-loaded with the Primary Hiring Manager, ranked backups, verified work emails, phone numbers, and AI match rationale.</p>
                 </div>
               </li>
             </ol>
@@ -559,7 +560,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
               </div>
               <h2>What your recruiters actually open.</h2>
             </div>
-            <span className="mono">Job → Person → Contact → Draft</span>
+            <span className="mono">Job → Person → Contact → Export</span>
           </div>
 
           <div className="reveal">
@@ -690,37 +691,37 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
                 </div>
               </div>
 
-              {/* Panel 3: Outreach */}
+              {/* Panel 3: Exports */}
               <div className={`panel ${activeTabIdx === 3 ? 'on' : ''}`}>
                 <div className="mock-row head">
-                  <span>Sequence</span>
-                  <span>Opener</span>
-                  <span className="hide-s">State</span>
-                  <span className="tm">Action</span>
+                  <span>Export Batch</span>
+                  <span>Decision-Makers</span>
+                  <span className="hide-s">Verification</span>
+                  <span className="tm">Format</span>
                 </div>
                 <div className="mock-row">
-                  <span className="co">01 · Opening email</span>
-                  <span className="dim">“Re: your VP Engineering hire”</span>
-                  <span className="hide-s"><span className="pill">Drafted</span></span>
-                  <span className="tm">Edit →</span>
+                  <span className="co">Nordwind · VP Engineering</span>
+                  <span className="dim">1 Primary + 3 Backups</span>
+                  <span className="hide-s"><span className="pill sage">4 Verified</span></span>
+                  <span className="tm">CSV ↓</span>
                 </div>
                 <div className="mock-row">
-                  <span className="co">02 · Day 3</span>
-                  <span className="dim">Follow-up, market note</span>
-                  <span className="hide-s"><span className="pill">Drafted</span></span>
-                  <span className="tm">Edit →</span>
+                  <span className="co">Helix · Head of Talent</span>
+                  <span className="dim">1 Primary + 2 Backups</span>
+                  <span className="hide-s"><span className="pill sage">3 Verified</span></span>
+                  <span className="tm">CSV ↓</span>
                 </div>
                 <div className="mock-row">
-                  <span className="co">03 · Day 7</span>
-                  <span className="dim">Case study, engineering search</span>
-                  <span className="hide-s"><span className="pill">Drafted</span></span>
-                  <span className="tm">Edit →</span>
+                  <span className="co">Atlas · Chief People Officer</span>
+                  <span className="dim">1 Primary + 3 Backups</span>
+                  <span className="hide-s"><span className="pill sage">4 Verified</span></span>
+                  <span className="tm">CSV ↓</span>
                 </div>
                 <div className="mock-row">
-                  <span className="co">04 · Day 12</span>
-                  <span className="dim">Short note, easy out</span>
-                  <span className="hide-s"><span className="pill">Drafted</span></span>
-                  <span className="tm">Edit →</span>
+                  <span className="co">Cobalt · Ops Director</span>
+                  <span className="dim">1 Primary + 2 Backups</span>
+                  <span className="hide-s"><span className="pill">Enriched</span></span>
+                  <span className="tm">CSV ↓</span>
                 </div>
               </div>
 
@@ -805,15 +806,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
               <summary>Does it find candidates for my roles?</summary>
               <div className="ans">
                 <p>No, and that's deliberate. Souron Eye is built for the business-development side of recruiting. Finding new client companies, not placing candidates.</p>
-                <p>Specifically, it identifies companies in your niche that just started hiring, maps the exact decision-maker behind each role, and hands you verified ways to reach them while the timing is hot. Think of it this way: it fills your client pipeline. Once you win the mandate, you fill the role exactly the way you already do, with your existing tools, network, and skill.</p>
-                <p>If your main problem is winning new clients, this is built for you. If your main problem is sourcing candidates or managing talent pipelines, it isn't.</p>
+                <p>Specifically, it identifies companies in your niche that just started hiring, maps the exact decision-maker behind each role, and hands you verified ways to reach them while the timing is hot. Think of it this way: it feeds your agency with live new-client opportunities. Once you win the mandate, you fill the role exactly the way you already do, with your existing tools, network, and skill.</p>
+                <p>If your main problem is winning new clients, this is built for you. If your main problem is sourcing candidates or managing applicant tracking, it isn't.</p>
               </div>
             </details>
             <details>
               <summary>What does it actually do every day?</summary>
               <div className="ans">
-                <p>It runs the entire research layer behind winning clients: continuously and automatically. Every day it watches every company in your niche, and when a role goes live it lands in your feed with the full spec, the hiring manager behind it, verified email and direct dial, and a first draft referencing that exact role and company context.</p>
-                <p>No morning research shift. No spreadsheets. No tab-heavy career-page crawling. Your team opens the laptop and works yesterday's live opportunities: who moved, why now, who to call, and what to say first. The intelligence runs automatically. Your recruiters focus on the conversations.</p>
+                <p>It runs the entire research layer behind winning clients: continuously and automatically. Every day it watches every company in your niche, and when a role goes live it lands in your feed with the full spec, the AI-ranked hiring manager behind it, verified email and direct dial, and one-click CSV export.</p>
+                <p>No morning research shift. No spreadsheets. No tab-heavy career-page crawling. Your team opens the laptop and works yesterday's live opportunities: who is hiring, who owns the budget, and how to reach them first. The intelligence runs automatically. Your recruiters focus on the conversations.</p>
               </div>
             </details>
             <details>
@@ -826,21 +827,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
             <details>
               <summary>How is this different from Apollo, Clay or ZoomInfo?</summary>
               <div className="ans">
-                <p>Those solve one part of the problem and leave the rest to you. Apollo is a contact database. It tells you who exists, not who started hiring yesterday. Clay is a powerful workflow kit, but you build and maintain the workflow yourself, every day. Sequencers send your outreach, but they assume you've already decided who gets it and why.</p>
-                <p>Souron Eye is the layer those tools skip: it finds the signal (who moved), enriches the contact (verified email and direct dial), drafts the angle (this role, this manager, this week), and keeps the feed coming, built for your niche in 48 hours, running 24/7. Most owners who take it don't replace their stack; they replace hours of daily manual research their team wasn't doing anyway.</p>
+                <p>Those solve one part of the problem and leave the rest to you. Apollo is a contact database. It tells you who exists, not who started hiring yesterday. Clay is a powerful workflow kit, but you build and maintain the workflow yourself, every day. Sequencers send your messages, but they assume you've already decided who gets them and why.</p>
+                <p>Souron Eye is the layer those tools skip: it finds the signal (who started hiring), ranks the decision-makers (with AI match rationale), enriches the contact (verified email and direct dial), and keeps the feed coming, built for your niche in 48 hours, running 24/7. Most owners who take it don't replace their stack; they replace hours of daily manual research their team wasn't doing anyway.</p>
               </div>
             </details>
             <details>
               <summary>What tools does it replace?</summary>
               <div className="ans">
                 <p>The fragmented manual layer most agencies stitch together: someone checking career pages between candidates, a spreadsheet of target companies going stale, two or three enrichment tools chained to find one mobile number, forty tabs open every Monday.</p>
-                <p>It doesn't replace your CRM, your sequencer, or your candidate tools. It replaces the repetitive groundwork that comes before every good business-development conversation, so the hours your team never had for BD stop being the bottleneck.</p>
+                <p>It doesn't replace your CRM, your dialer, or your candidate tools. It replaces the repetitive groundwork that comes before every good business-development conversation, so the hours your team never had for BD stop being the bottleneck.</p>
               </div>
             </details>
             <details>
               <summary>Will my recruiters actually use it?</summary>
               <div className="ans">
-                <p>It meets them where the work already is: one feed of yesterday's live roles, the hiring manager, the number, and a first draft waiting; the BD you've been chasing them to do is there when they open the laptop, no credits to ration, no spreadsheets to maintain.</p>
+                <p>It meets them where the work already is: one feed of yesterday's live roles, the hiring manager, the verified email and phone number, ready when they open the laptop—no credits to ration, no spreadsheets to maintain.</p>
                 <p>That said, the tool can't make the call for them. Teams that win treat the feed like a desk habit: open it in the morning, work what's live, follow up what replied. If nobody on your team will pick up the phone at all, no system fixes that, and we'd rather tell you now than after you've paid the deposit.</p>
               </div>
             </details>
@@ -873,7 +874,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, isLogged
             </details>
             <details>
               <summary>Can it fit the CRM we already use?</summary>
-              <div className="ans">Yes. Save any opportunity with its company, job, manager, contact, and sequence data, then export as CSV into your CRM or sequencer. No copy-paste marathons.</div>
+              <div className="ans">Yes. Export any opportunity with its company, job spec, ranked hiring managers, verified emails, and phone numbers as a structured CSV straight into your CRM or dialer. No copy-paste marathons.</div>
             </details>
           </div>
         </div>

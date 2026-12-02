@@ -1,14 +1,22 @@
 import { apiFetch, apiJson } from './apiClient';
 import { supabase } from '@/lib/supabase';
 import { hydrateJobOnServer } from './dataService';
-import type { AiTargetContactsResult, HiringTeamMember, MasterJob, Person } from '@shared/types';
+import type {
+  AiPortalId,
+  AiPortalTier,
+  AiPriorityCascadeConfig,
+  AiTargetContactsResult,
+  HiringTeamMember,
+  MasterJob,
+  Person
+} from '@shared/types';
 import {
   getMaxBackupsForCompanySize,
   rankHiringTeamDeterministic,
   sanitizeRosterForSourcingPrompt
 } from '@shared/hiringTeamHeuristics';
 
-export type AiPortalType = 'openai' | 'deepseek' | 'openrouter' | 'bitdeer' | 'deepinfra';
+export type AiPortalType = AiPortalId;
 
 export interface AiChatResult {
   content: string;
@@ -24,7 +32,7 @@ const PORTAL_ENDPOINTS: Record<AiPortalType, string> = {
   deepinfra: '/api/deepinfra/v1/openai/chat/completions'
 };
 
-const DEFAULT_MODELS: Record<AiPortalType, string> = {
+export const DEFAULT_MODELS: Record<AiPortalType, string> = {
   openai: 'gpt-6-luna',
   deepseek: 'deepseek-chat',
   openrouter: 'openai/gpt-6-luna',
@@ -34,6 +42,50 @@ const DEFAULT_MODELS: Record<AiPortalType, string> = {
 
 export async function fetchServerPortalsStatus() {
   return apiJson<Record<string, { configured: boolean; displayMask: string }>>('/api/admin/ai-portals/status');
+}
+
+export async function fetchAiPriorityCascade(): Promise<
+  AiPriorityCascadeConfig & { enableDeterministicFallback?: boolean; updatedAt?: string }
+> {
+  return apiJson('/api/admin/ai-portals/cascade');
+}
+
+export async function saveAiPriorityCascade(config: {
+  tiers: AiPortalTier[];
+  enableDeterministicFallback?: boolean;
+}) {
+  return apiJson<AiPriorityCascadeConfig & { success?: boolean; enableDeterministicFallback?: boolean }>(
+    '/api/admin/ai-portals/cascade',
+    {
+      method: 'POST',
+      body: JSON.stringify(config)
+    }
+  );
+}
+
+export async function testAiPortalConnection(provider: string, model?: string) {
+  return apiJson<{
+    ok: boolean;
+    status: number;
+    latencyMs: number;
+    message: string;
+    details?: any;
+  }>('/api/admin/ai-portals/test', {
+    method: 'POST',
+    body: JSON.stringify({ portal: provider, ...(model ? { model } : {}) })
+  });
+}
+
+export async function discoverAiPortalModels(provider: AiPortalType) {
+  return apiJson<{
+    ok: boolean;
+    portal: AiPortalType;
+    models: string[];
+    error?: string;
+  }>('/api/admin/ai-portals/models', {
+    method: 'POST',
+    body: JSON.stringify({ portal: provider })
+  });
 }
 
 export async function callServerAiChat(params: {
@@ -78,7 +130,7 @@ export async function callServerAiChat(params: {
   return { content, model, portal };
 }
 
-const V1_SOURCING_SYSTEM_PROMPT = `You are an elite executive headhunter and recruitment search firm strategist.
+export const DEFAULT_SOURCING_SYSTEM_PROMPT = `You are an elite executive headhunter and recruitment search firm strategist.
 Your sole mission is to help a recruitment agency owner win client business by identifying the ECONOMIC BUYER (Hiring Authority) at a target company who has the executive authority and budget to sanction an external recruitment agency to fulfill an open vacancy.
 
 CORE AGENCY RECRUITMENT LOGIC & ROLE AWARENESS:
@@ -114,6 +166,48 @@ OUTPUT FORMAT: Strict valid JSON matching this exact structure:
   ]
 }`;
 
+const CUSTOM_SOURCING_PROMPT_KEY = 'souroneye_custom_sourcing_prompt';
+
+export function getCustomSourcingPrompt(clientId?: string | null): string {
+  if (typeof window !== 'undefined') {
+    const key = clientId ? `${CUSTOM_SOURCING_PROMPT_KEY}_${clientId}` : CUSTOM_SOURCING_PROMPT_KEY;
+    const saved = localStorage.getItem(key) || localStorage.getItem(CUSTOM_SOURCING_PROMPT_KEY);
+    if (saved && saved.trim()) {
+      return saved;
+    }
+  }
+  return DEFAULT_SOURCING_SYSTEM_PROMPT;
+}
+
+export function saveCustomSourcingPrompt(prompt: string, clientId?: string | null): void {
+  if (typeof window !== 'undefined') {
+    const key = clientId ? `${CUSTOM_SOURCING_PROMPT_KEY}_${clientId}` : CUSTOM_SOURCING_PROMPT_KEY;
+    localStorage.setItem(key, prompt);
+    if (!clientId) {
+      localStorage.setItem(CUSTOM_SOURCING_PROMPT_KEY, prompt);
+    }
+  }
+}
+
+export function resetCustomSourcingPrompt(clientId?: string | null): void {
+  if (typeof window !== 'undefined') {
+    const key = clientId ? `${CUSTOM_SOURCING_PROMPT_KEY}_${clientId}` : CUSTOM_SOURCING_PROMPT_KEY;
+    localStorage.removeItem(key);
+    if (!clientId) {
+      localStorage.removeItem(CUSTOM_SOURCING_PROMPT_KEY);
+    }
+  }
+}
+
+export function isCustomSourcingPromptActive(clientId?: string | null): boolean {
+  if (typeof window !== 'undefined') {
+    const key = clientId ? `${CUSTOM_SOURCING_PROMPT_KEY}_${clientId}` : CUSTOM_SOURCING_PROMPT_KEY;
+    const saved = localStorage.getItem(key) || localStorage.getItem(CUSTOM_SOURCING_PROMPT_KEY);
+    return Boolean(saved && saved.trim() && saved.trim() !== DEFAULT_SOURCING_SYSTEM_PROMPT.trim());
+  }
+  return false;
+}
+
 function hydrateCachedTargetMembers(
   cached: AiTargetContactsResult,
   byIdAll: Map<string, Person>,
@@ -138,7 +232,8 @@ export async function rankHiringTeam(
   roster: Person[],
   companyHeadcount?: number | null,
   companyEmployeeRange?: string | null,
-  forceRefresh = false
+  forceRefresh = false,
+  options?: { customPrompt?: string | null; clientId?: string | null }
 ): Promise<{
   members: HiringTeamMember[];
   usedAi: boolean;
@@ -146,7 +241,11 @@ export async function rankHiringTeam(
   aiError?: string;
   savedTargetContacts?: AiTargetContactsResult;
 }> {
-  const byIdAll = new Map(roster.map((p) => [p.id, p]));
+  const byIdAll = new Map<string, Person>();
+  for (const p of roster) {
+    byIdAll.set(p.id, p);
+    if (p.ai_ark_id) byIdAll.set(p.ai_ark_id, p);
+  }
   let activeJob = { ...job };
 
   // 1. Check in-memory and Supabase DB cached AI selection strictly once per job (unless Re-analyze clicked)
@@ -224,13 +323,30 @@ export async function rankHiringTeam(
       ? '(Company size is under 20: select ONLY 1 primary hiring authority, leave backups as an empty array [])'
       : `(Select 1 Primary and up to ${maxBackups} ranked backups based on company size; total up to ${maxMembers} decision-makers)`;
 
-  try {
-    const aiRes = await callServerAiChat({
-      portal: 'openai',
-      model: 'gpt-6-luna',
-      jsonMode: true,
-      systemPrompt: `${V1_SOURCING_SYSTEM_PROMPT}\n\n${sizeRule}`,
-      userPrompt: `JOB TITLE: ${activeJob.title}
+  let rawPrompt = options?.customPrompt?.trim() || '';
+  if (!rawPrompt && options?.clientId) {
+    try {
+      const { data: cl } = await supabase
+        .from('clients')
+        .select('ai_settings')
+        .eq('id', options.clientId)
+        .maybeSingle();
+      if (cl?.ai_settings?.sourcing_prompt && typeof cl.ai_settings.sourcing_prompt === 'string') {
+        rawPrompt = cl.ai_settings.sourcing_prompt;
+      }
+    } catch {
+      // Fallback cleanly to local/default prompt
+    }
+  }
+  if (!rawPrompt) {
+    rawPrompt = getCustomSourcingPrompt(options?.clientId);
+  }
+
+  const systemPrompt = rawPrompt.includes('{{MAX_BACKUPS}}')
+    ? rawPrompt.replace(/\{\{MAX_BACKUPS\}\}/g, String(maxBackups))
+    : `${rawPrompt}\n\n${sizeRule}`;
+
+  const userPrompt = `JOB TITLE: ${activeJob.title}
 COMPANY: ${activeJob.company_name || 'Target Company'}
 JOB LOCATION: ${activeJob.location || 'Not specified'}
 DEPARTMENT: ${activeJob.department || 'Not specified'}
@@ -245,7 +361,15 @@ ${(activeJob.description || '').slice(0, 3500)}
 ANONYMOUS COMPANY ROSTER:
 """
 ${rosterLines}
-"""`
+"""`;
+
+  try {
+    const aiRes = await callServerAiChat({
+      portal: 'openai',
+      model: 'gpt-6-luna',
+      jsonMode: true,
+      systemPrompt,
+      userPrompt
     });
 
     const cleanedJson = aiRes.content.replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -315,7 +439,8 @@ ${rosterLines}
           (v): v is string => Boolean(v)
         ),
         analyzed_at: new Date().toISOString(),
-        model_used: aiRes.model
+        model_used: aiRes.model,
+        used_ai: true
       };
 
       await apiFetch(`/api/jobs/${activeJob.id}/target-contacts`, {

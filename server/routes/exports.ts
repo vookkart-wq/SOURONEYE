@@ -28,7 +28,7 @@ exportsRouter.get('/exports', async (req: AuthedRequest, res) => {
 exportsRouter.post('/exports', async (req: AuthedRequest, res) => {
   const clientId = resolveScopedClientId(req, req.body?.clientId);
   const name = String(req.body?.name || `Jobs Export ${new Date().toISOString().slice(0, 10)}`).trim();
-  const jobIds = Array.isArray(req.body?.jobIds) ? req.body.jobIds.map(String) : [];
+  const jobIds = Array.isArray(req.body?.jobIds) ? req.body.jobIds.map(String).filter(Boolean) : [];
 
   if (jobIds.length === 0) {
     res.status(400).json({ error: 'Select at least one job to export' });
@@ -44,7 +44,7 @@ exportsRouter.post('/exports', async (req: AuthedRequest, res) => {
       export_type: 'jobs_csv',
       status: 'processing',
       row_count: jobIds.length,
-      metadata: { jobCount: jobIds.length }
+      metadata: { jobCount: jobIds.length, jobs_count: jobIds.length, jobIds }
     })
     .select()
     .single();
@@ -54,12 +54,63 @@ exportsRouter.post('/exports', async (req: AuthedRequest, res) => {
     return;
   }
 
-  // Generate asynchronously in background
-  generateJobsExportCsv(created.id, jobIds, clientId).catch((err) => {
-    console.error('[Exports] Background CSV generation failed:', err);
-  });
+  // Enqueue persistent export_csv job in background_jobs for worker.ts
+  const { data: bgJob, error: bgErr } = await supabase
+    .from('background_jobs')
+    .insert({
+      job_type: 'export_csv',
+      client_id: clientId,
+      payload: { exportId: created.id, jobIds },
+      status: 'queued',
+      priority: 2
+    })
+    .select('id')
+    .maybeSingle();
 
-  res.json({ success: true, exportItem: created });
+  if (bgErr || !bgJob?.id) {
+    // Fallback to in-process generation if background_jobs enqueue failed
+    generateJobsExportCsv(created.id, jobIds, clientId).catch((err) => {
+      console.error('[Exports] Fallback CSV generation failed:', err);
+    });
+  } else {
+    // Resilience guard: if no separate worker claims the job within 10s, atomically claim and run in-process
+    const timer = setTimeout(async () => {
+      try {
+        const { data: claimed } = await supabase
+          .from('background_jobs')
+          .update({
+            status: 'running',
+            locked_by: `api_fallback_${process.pid}`,
+            locked_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', bgJob.id)
+          .eq('status', 'queued')
+          .select('id')
+          .maybeSingle();
+
+        if (!claimed) return;
+
+        await generateJobsExportCsv(created.id, jobIds, clientId);
+        await supabase
+          .from('background_jobs')
+          .update({ status: 'completed', updated_at: new Date().toISOString() })
+          .eq('id', bgJob.id);
+      } catch (err: any) {
+        await supabase
+          .from('background_jobs')
+          .update({
+            status: 'failed',
+            error_message: err?.message || 'API fallback export failed',
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', bgJob.id);
+      }
+    }, 10_000);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  res.json({ success: true, exportItem: created, backgroundJobId: bgJob?.id || null });
 });
 
 exportsRouter.get('/exports/:id/download', async (req: AuthedRequest, res) => {
@@ -97,7 +148,12 @@ exportsRouter.delete('/exports/:id', async (req: AuthedRequest, res) => {
   const exportId = String(req.params.id || '').trim();
   const supabase = getServiceSupabase();
 
-  const { data: row } = await supabase.from('client_exports').select('client_id').eq('id', exportId).maybeSingle();
+  const { data: row } = await supabase
+    .from('client_exports')
+    .select('client_id')
+    .eq('id', exportId)
+    .maybeSingle();
+
   if (!row) {
     res.status(404).json({ error: 'Export not found' });
     return;
@@ -107,6 +163,10 @@ exportsRouter.delete('/exports/:id', async (req: AuthedRequest, res) => {
     return;
   }
 
-  await supabase.from('client_exports').delete().eq('id', exportId);
+  const { error } = await supabase.from('client_exports').delete().eq('id', exportId);
+  if (error) {
+    res.status(500).json({ error: error.message });
+    return;
+  }
   res.json({ success: true });
 });

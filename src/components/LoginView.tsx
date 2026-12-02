@@ -40,6 +40,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -61,6 +62,21 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
         .finally(() => setInviteLoading(false));
     }
   }, []);
+
+  const handleSwitchToLogin = () => {
+    setIsInviteMode(false);
+    setInviteDetails(null);
+    setInviteError(null);
+    setPassword('');
+    setConfirmPassword('');
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('invite');
+        window.history.replaceState({}, document.title, url.pathname + (url.search ? url.search : ''));
+      } catch {}
+    }
+  };
 
   const handleSubmitLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,6 +105,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
     setLoading(true);
     try {
       const user = await acceptInviteAndSetPassword(password);
+      if (typeof window !== 'undefined') {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('invite');
+          window.history.replaceState({}, document.title, url.pathname + (url.search ? url.search : ''));
+        } catch {}
+      }
       toast.success('Account activated! Welcome to Souron Eye.');
       onLogin(user);
     } catch (err: any) {
@@ -100,12 +123,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
+      <div className="sm:mx-auto sm:w-full sm:max-w-md space-y-6">
         {onBack && (
           <button
             type="button"
             onClick={onBack}
-            className="mb-6 inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-amber-700 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-amber-700 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             Back to Souron Eye
@@ -140,7 +163,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
                 <p className="text-sm text-red-800">{inviteError}</p>
                 <button
                   type="button"
-                  onClick={() => setIsInviteMode(false)}
+                  onClick={handleSwitchToLogin}
                   className="text-xs font-semibold text-amber-700 hover:underline cursor-pointer"
                 >
                   Go to Standard Login
@@ -191,14 +214,21 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
                   <div className="relative">
                     <CheckCircle2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
-                      type={showPassword ? 'text' : 'password'}
+                      type={showConfirmPassword ? 'text' : 'password'}
                       required
                       minLength={8}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Re-enter password"
-                      className="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      className="w-full pl-9 pr-10 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
                 </div>
 
@@ -208,8 +238,18 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
                   className="w-full py-2.5 px-4 rounded-xl btn-amber-primary text-sm flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
                 >
                   {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                  Activate Account & Enter
+                  Activate Account &amp; Enter
                 </button>
+
+                <div className="text-center pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSwitchToLogin}
+                    className="text-xs text-slate-500 hover:text-amber-700 cursor-pointer"
+                  >
+                    Already have an account? Sign in instead
+                  </button>
+                </div>
               </form>
             )
           ) : (
@@ -261,6 +301,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLogin, onBack }) => {
               </button>
             </form>
           )}
+        </div>
+
+        <div className="text-center text-[11px] text-slate-400">
+          © {new Date().getFullYear()} Souron Eye. All rights reserved.
         </div>
       </div>
     </div>

@@ -4,7 +4,7 @@ import {
   normalizeLinkedInCompanyUrl,
   parseBatchJobsHtml,
   parseCompanyHtml,
-  parseJobDetailHtml
+  parseJobDetailHtml as parseLinkedInJobDetailHtml
 } from '../../shared/jobHtmlParser.ts';
 import { calculateAccuratePostedDate } from '../../shared/dateUtils.ts';
 import { classifyJobWithDecisions } from './openaiDecisions.ts';
@@ -21,7 +21,7 @@ async function fetchWithProxyRetry(
     // Rotate residential IP on retries by bypassing keep-alive socket pooling
     const forceFresh = attempt > 1;
     try {
-      const res = await fetchViaResidentialProxy(url, headers, undefined, 5, forceFresh);
+      const res = await fetchViaResidentialProxy(url, headers, undefined, 5, forceFresh, { retries: 1 });
       lastRes = res;
       if (res.status === 404) return res;
       if (res.status >= 200 && res.status < 400) {
@@ -49,10 +49,31 @@ function isSoft404Html(html: string): boolean {
   );
 }
 
+function isClosedJobHtml(html: string): boolean {
+  if (!html) return false;
+  return (
+    /no longer accepting applications/i.test(html) ||
+    /this job is no longer available/i.test(html) ||
+    /job posting has expired/i.test(html) ||
+    /class="[^"]*closed-job[^"]*"/i.test(html)
+  );
+}
+
+async function markJobClosed(supabase: ReturnType<typeof getServiceSupabase>, jobId: string): Promise<void> {
+  await supabase
+    .from('master_jobs')
+    .update({
+      status: 'CLOSED',
+      closed_at: new Date().toISOString()
+    })
+    .eq('id', jobId);
+}
+
 /**
  * Hydrates a job with full LinkedIn description, criteria, applicants, and poster,
- * AND always runs OpenAI Decisions (gpt-6-luna) classification immediately
- * (falling back to title + company + location if LinkedIn omits description).
+ * falling back to /jobs/view/ if the guest API returns non-200/empty, marking 404/closed
+ * jobs as CLOSED, and running OpenAI Decisions (gpt-6-luna) classification ONLY when
+ * a non-empty description is available.
  */
 export async function hydrateAndClassifyJobOnServer(job: {
   id: string;
@@ -60,49 +81,93 @@ export async function hydrateAndClassifyJobOnServer(job: {
   title: string;
   company_name?: string | null;
   location?: string | null;
+  description?: string | null;
 }): Promise<boolean> {
   const supabase = getServiceSupabase();
   try {
-    const detailUrl = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${job.linkedin_job_id}`;
-    const res = await fetchWithProxyRetry(detailUrl, { 'User-Agent': CHROME_UA }, 3);
-
     const updatePayload: Record<string, any> = {};
     let detailTitle = job.title;
     let detailCompany = job.company_name || undefined;
     let detailLocation = job.location || undefined;
-    let detailDescription = '';
+    let detailDescription = (job.description || '').trim();
 
-    if (res.status === 200 && res.body) {
-      const detail = parseJobDetailHtml(res.body, {
-        title: job.title,
-        company_name: job.company_name || undefined,
-        location: job.location || undefined
-      });
-      detailTitle = detail.title || job.title;
-      detailCompany = detail.company_name || detailCompany;
-      detailLocation = detail.location || detailLocation;
-      detailDescription = detail.description || '';
+    if (!detailDescription) {
+      const detailUrl = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${job.linkedin_job_id}`;
+      const guestRes = await fetchWithProxyRetry(detailUrl, { 'User-Agent': CHROME_UA }, 3);
 
-      if (detailDescription) updatePayload.description = detailDescription;
-      if (detail.applicants) updatePayload.applicants = detail.applicants;
-      if (detail.criteria && Object.keys(detail.criteria).length > 0) updatePayload.criteria = detail.criteria;
-      if (detail.job_poster) updatePayload.job_poster = detail.job_poster;
+      if (guestRes.status === 200 && isClosedJobHtml(guestRes.body)) {
+        await markJobClosed(supabase, job.id);
+        return false;
+      }
 
-      if (detail.criteria?.['Seniority level'] && detail.criteria['Seniority level'] !== 'Not Applicable') {
-        updatePayload.seniority_level = detail.criteria['Seniority level'];
+      let detail =
+        guestRes.status === 200 && guestRes.body
+          ? parseLinkedInJobDetailHtml(guestRes.body, {
+              title: job.title,
+              company_name: job.company_name || undefined,
+              location: job.location || undefined
+            })
+          : null;
+
+      if (guestRes.status !== 200 || !guestRes.body?.trim() || !detail?.description?.trim()) {
+        const viewUrl = `https://www.linkedin.com/jobs/view/${job.linkedin_job_id}`;
+        const viewRes = await fetchViaResidentialProxy(viewUrl, { 'User-Agent': CHROME_UA });
+
+        if (viewRes.status === 404 || isClosedJobHtml(viewRes.body) || isSoft404Html(viewRes.body)) {
+          await markJobClosed(supabase, job.id);
+          return false;
+        }
+
+        if (viewRes.status === 200 && viewRes.body) {
+          if (isClosedJobHtml(viewRes.body)) {
+            await markJobClosed(supabase, job.id);
+            return false;
+          }
+          detail = parseLinkedInJobDetailHtml(viewRes.body, {
+            title: job.title,
+            company_name: job.company_name || undefined,
+            location: job.location || undefined
+          });
+        } else if (guestRes.status === 404) {
+          await markJobClosed(supabase, job.id);
+          return false;
+        }
       }
-      if (detail.criteria?.['Employment type']) {
-        updatePayload.employment_type = detail.criteria['Employment type'];
-      }
-      if (detail.criteria?.['Job function']) {
-        updatePayload.job_function = detail.criteria['Job function'];
-      }
-      if (detail.criteria?.['Industries']) {
-        updatePayload.industries = detail.criteria['Industries'];
+
+      if (detail) {
+        detailTitle = detail.title || job.title;
+        detailCompany = detail.company_name || detailCompany;
+        detailLocation = detail.location || detailLocation;
+        detailDescription = (detail.description || '').trim();
+
+        if (detailDescription) updatePayload.description = detailDescription;
+        if (detail.applicants) updatePayload.applicants = detail.applicants;
+        if (detail.criteria && Object.keys(detail.criteria).length > 0) updatePayload.criteria = detail.criteria;
+        if (detail.job_poster) updatePayload.job_poster = detail.job_poster;
+
+        if (detail.criteria?.['Seniority level'] && detail.criteria['Seniority level'] !== 'Not Applicable') {
+          updatePayload.seniority_level = detail.criteria['Seniority level'];
+        }
+        if (detail.criteria?.['Employment type']) {
+          updatePayload.employment_type = detail.criteria['Employment type'];
+        }
+        if (detail.criteria?.['Job function']) {
+          updatePayload.job_function = detail.criteria['Job function'];
+        }
+        if (detail.criteria?.['Industries']) {
+          updatePayload.industries = detail.criteria['Industries'];
+        }
       }
     }
 
-    // Always classify immediately (matches V1: uses description when present, or title+company+location)
+    // NEVER stamp jev_classified_at when scraping failed and description is still null/empty
+    if (!detailDescription) {
+      if (Object.keys(updatePayload).length > 0) {
+        await supabase.from('master_jobs').update(updatePayload).eq('id', job.id);
+      }
+      return false;
+    }
+
     const cls = await classifyJobWithDecisions({
       title: detailTitle,
       company_name: detailCompany,
@@ -124,7 +189,7 @@ export async function hydrateAndClassifyJobOnServer(job: {
     if (Object.keys(updatePayload).length > 0) {
       await supabase.from('master_jobs').update(updatePayload).eq('id', job.id);
     }
-    return Boolean(detailDescription || cls);
+    return Boolean(cls);
   } catch (err: any) {
     console.warn(`[EnrichmentEngine] Job hydration failed (${job.linkedin_job_id}):`, err?.message);
     return false;

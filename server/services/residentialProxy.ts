@@ -68,19 +68,19 @@ function decodeBody(buffer: Buffer, contentEncoding: string | undefined): string
   return buffer.toString('utf-8');
 }
 
-export async function fetchViaResidentialProxy(
+const TRANSIENT_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504, 999]);
+
+function singleRequestViaProxy(
   targetUrl: string,
-  customHeaders: Record<string, string> = {},
-  overrideProxyUrl?: string,
-  redirectsLeft = 5,
-  forceFreshConnection = false
+  customHeaders: Record<string, string>,
+  proxyUrl: string,
+  forceFreshConnection: boolean
 ): Promise<ProxyFetchResponse> {
   const parsed = new URL(targetUrl);
   if (!isAllowedProxyHost(parsed.hostname)) {
     throw new Error(`Blocked outbound host: ${parsed.hostname}`);
   }
 
-  const proxyUrl = overrideProxyUrl || getServerEnv().DATAIMPULSE_PROXY;
   const agent = getProxyAgent(proxyUrl, forceFreshConnection);
   const lib = parsed.protocol === 'https:' ? https : http;
 
@@ -105,16 +105,6 @@ export async function fetchViaResidentialProxy(
       },
       (res) => {
         const status = res.statusCode || 0;
-        const location = res.headers.location;
-        if (status >= 300 && status < 400 && location && redirectsLeft > 0) {
-          res.resume();
-          const nextUrl = new URL(location, targetUrl).toString();
-          fetchViaResidentialProxy(nextUrl, customHeaders, proxyUrl, redirectsLeft - 1, forceFreshConnection)
-            .then(resolve)
-            .catch(reject);
-          return;
-        }
-
         const chunks: Buffer[] = [];
         res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
         res.on('end', () => {
@@ -135,4 +125,69 @@ export async function fetchViaResidentialProxy(
     req.on('error', reject);
     req.end();
   });
+}
+
+export interface ProxyFetchOptions {
+  retries?: number;
+}
+
+export async function fetchViaResidentialProxy(
+  targetUrl: string,
+  customHeaders: Record<string, string> = {},
+  overrideProxyUrl?: string,
+  redirectsLeft = 5,
+  forceFreshConnection = false,
+  options: ProxyFetchOptions = {}
+): Promise<ProxyFetchResponse> {
+  const maxAttempts = Math.max(1, options.retries ?? 3);
+  const proxyUrl = overrideProxyUrl || getServerEnv().DATAIMPULSE_PROXY;
+
+  let currentUrl = targetUrl.trim();
+  let remainingRedirects = redirectsLeft;
+
+  while (true) {
+    const parsed = new URL(currentUrl);
+    if (!isAllowedProxyHost(parsed.hostname)) {
+      throw new Error(`Blocked outbound host: ${parsed.hostname}`);
+    }
+
+    let lastErr: Error | null = null;
+    let res: ProxyFetchResponse | null = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      // Force fresh TCP tunnel on retries so DataImpulse rotates to a new residential exit IP
+      const useFresh = forceFreshConnection || attempt > 1;
+      try {
+        res = await singleRequestViaProxy(currentUrl, customHeaders, proxyUrl, useFresh);
+        if (res.status === 404) {
+          return res;
+        }
+        if (TRANSIENT_STATUS_CODES.has(res.status) && attempt < maxAttempts) {
+          const backoffMs = 600 * attempt + Math.floor(Math.random() * 500);
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
+        break;
+      } catch (err: any) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        if (attempt < maxAttempts) {
+          const backoffMs = 600 * attempt + Math.floor(Math.random() * 500);
+          await new Promise((r) => setTimeout(r, backoffMs));
+        }
+      }
+    }
+
+    if (!res) {
+      throw lastErr || new Error('Residential proxy request failed after retries');
+    }
+
+    const location = typeof res.headers.location === 'string' ? res.headers.location : undefined;
+    if (res.status >= 300 && res.status < 400 && location && remainingRedirects > 0) {
+      remainingRedirects--;
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+
+    return res;
+  }
 }

@@ -2,6 +2,8 @@ import { supabase } from '@/lib/supabase';
 import { apiJson } from './apiClient';
 import type {
   Client,
+  CreditLedgerAnalyticsResponse,
+  IngestionSettings,
   JobFacetCounts,
   JobFilterState,
   MasterCompany,
@@ -90,27 +92,42 @@ export const PIPELINE_STAGES: PipelineStageConfig[] = [
   }
 ];
 
+function normalizeClientRow(row: any): Client {
+  const aiSettings = row?.ai_settings && typeof row.ai_settings === 'object' ? row.ai_settings : {};
+  return {
+    ...row,
+    ingestion_settings: aiSettings.ingestion_settings ?? row?.ingestion_settings ?? undefined
+  } as Client;
+}
+
 // ── Clients ──────────────────────────────────────────────────────────────────
 
 export async function fetchClients(): Promise<Client[]> {
+  try {
+    const res = await apiJson<{ clients: Client[] }>('/api/clients');
+    if (Array.isArray(res?.clients)) {
+      return res.clients.map(normalizeClientRow);
+    }
+  } catch {
+    // Fallback to direct RLS-scoped Supabase query
+  }
   const { data, error } = await supabase.from('clients').select('*').order('name', { ascending: true });
   if (error) return [];
-  return (data || []) as Client[];
+  return (data || []).map(normalizeClientRow);
 }
 
 export async function fetchClientsWithStats(): Promise<Array<Client & { tamCount: number; usersCount: number }>> {
-  const [clientsRes, usersRes] = await Promise.all([
-    supabase.from('clients').select('*').order('name', { ascending: true }),
+  const [clientsList, usersRes] = await Promise.all([
+    fetchClients(),
     supabase.from('client_users').select('client_id')
   ]);
-  const clients = (clientsRes.data || []) as Client[];
   const userCounts: Record<string, number> = {};
   (usersRes.data || []).forEach((u: any) => {
     if (u.client_id) userCounts[u.client_id] = (userCounts[u.client_id] || 0) + 1;
   });
 
   const tamCounts = await Promise.all(
-    clients.map(async (c) => {
+    clientsList.map(async (c) => {
       const { count } = await supabase
         .from('client_tams')
         .select('company_id', { count: 'exact', head: true })
@@ -119,19 +136,32 @@ export async function fetchClientsWithStats(): Promise<Array<Client & { tamCount
     })
   );
 
-  return clients.map((c, idx) => ({
+  return clientsList.map((c, idx) => ({
     ...c,
     tamCount: tamCounts[idx] || 0,
     usersCount: userCounts[c.id] || 0
   }));
 }
 
-export async function createClientWorkspace(name: string): Promise<Client> {
+export async function createClientWorkspace(name: string, slug?: string): Promise<Client> {
+  const payload: Record<string, any> = { name };
+  if (slug && slug.trim()) payload.slug = slug.trim();
   const res = await apiJson<{ client: Client }>('/api/clients', {
     method: 'POST',
-    body: JSON.stringify({ name })
+    body: JSON.stringify(payload)
   });
-  return res.client;
+  return normalizeClientRow(res.client);
+}
+
+export async function updateClientWorkspace(
+  clientId: string,
+  patch: Partial<Pick<Client, 'name' | 'slug' | 'ai_settings' | 'ingestion_settings'>>
+): Promise<Client> {
+  const res = await apiJson<{ client: Client }>(`/api/clients/${clientId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch)
+  });
+  return normalizeClientRow(res.client);
 }
 
 export async function deleteClientWorkspace(clientId: string): Promise<void> {
@@ -325,6 +355,23 @@ export async function fetchCompaniesList(params: {
   return { companies: (data || []) as unknown as MasterCompany[], totalCount: count || 0 };
 }
 
+export async function queuePendingEnrichment(params: {
+  clientId?: string | null;
+  mode?: 'pending' | 'failed' | 'both';
+  limit?: number | 'all';
+  concurrency?: number;
+}) {
+  return apiJson<{ success: boolean; queued: number; skippedAlreadyQueued?: number }>('/api/companies/enrich-pending', {
+    method: 'POST',
+    body: JSON.stringify({
+      clientId: params.clientId ?? null,
+      mode: params.mode ?? 'pending',
+      limit: params.limit ?? 50,
+      ...(params.concurrency ? { concurrency: params.concurrency } : {})
+    })
+  });
+}
+
 export async function fetchTopHiringAccountsList(params: {
   clientId?: string | null;
   search?: string;
@@ -365,6 +412,46 @@ export async function fetchPeopleMetrics(clientId?: string | null): Promise<{
   return data;
 }
 
+export async function fetchUnlockedPersonIdsForCompany(
+  clientId: string,
+  personIds: string[]
+): Promise<Set<string>> {
+  const unlocked = new Set<string>();
+  if (!clientId || !personIds || personIds.length === 0) return unlocked;
+
+  for (let i = 0; i < personIds.length; i += 200) {
+    const chunk = personIds.slice(i, i + 200);
+    const { data } = await supabase
+      .from('client_unlocked_people')
+      .select('person_id')
+      .eq('client_id', clientId)
+      .in('person_id', chunk);
+    if (data) {
+      for (const row of data) {
+        if (row.person_id) unlocked.add(row.person_id);
+      }
+    }
+  }
+  return unlocked;
+}
+
+function getPersonEnrichmentWeight(p: any): number {
+  let score = 0;
+  if (p.work_email) score += 20;
+  if (
+    p.raw_data?.resume_data?.experiences?.length ||
+    p.raw_data?.resume_data?.educations?.length ||
+    p.raw_data?.contact_data?.contact_current_experiences?.length ||
+    p.raw_data?.experiences?.length ||
+    p.raw_data?.educations?.length
+  ) {
+    score += 10;
+  }
+  if (p.phone) score += 5;
+  if (p.leadocean_id || p.ai_ark_id) score += 2;
+  return score;
+}
+
 export async function fetchPeopleList(params: {
   clientId?: string | null;
   domains?: string[];
@@ -372,6 +459,9 @@ export async function fetchPeopleList(params: {
   companySize?: string;
   country?: string;
   standardizedRole?: string;
+  seniority?: string;
+  viewMode?: 'admin' | 'client';
+  excludeRawData?: boolean;
   search?: string;
   page?: number;
   pageSize?: number;
@@ -383,6 +473,9 @@ export async function fetchPeopleList(params: {
     companySize,
     country,
     standardizedRole,
+    seniority,
+    viewMode,
+    excludeRawData = false,
     search,
     page = 1,
     pageSize = 25
@@ -390,9 +483,13 @@ export async function fetchPeopleList(params: {
   const from = (page - 1) * pageSize;
   const to = from + pageSize - 1;
 
+  const personCols = excludeRawData
+    ? 'id, company_id, full_name, first_name, last_name, title, standardized_title, department, seniority, location, has_mobile, phone, leadocean_id, ai_ark_id, linkedin_url, work_email, email_status, created_at'
+    : '*';
+
   const selectJoin = clientId
-    ? '*, master_companies!inner(id, name, domain, logo_url, employee_range, industry, headquarters, description, linkedin_headcount, linkedin_url, client_tams!inner(client_id))'
-    : '*, master_companies!inner(id, name, domain, logo_url, employee_range, industry, headquarters, description, linkedin_headcount, linkedin_url)';
+    ? `${personCols}, master_companies!inner(id, name, domain, logo_url, employee_range, industry, headquarters, description, linkedin_headcount, linkedin_url, client_tams!inner(client_id))`
+    : `${personCols}, master_companies!inner(id, name, domain, logo_url, employee_range, industry, headquarters, description, linkedin_headcount, linkedin_url)`;
 
   let q = supabase.from('people').select(selectJoin, { count: 'exact' });
   if (clientId) q = q.eq('master_companies.client_tams.client_id', clientId);
@@ -409,6 +506,17 @@ export async function fetchPeopleList(params: {
   if (standardizedRole && standardizedRole !== 'all') {
     q = q.or(`standardized_title.ilike.%${standardizedRole}%,title.ilike.%${standardizedRole}%`);
   }
+  if (seniority && seniority !== 'all') {
+    if (seniority === 'c_suite') {
+      q = q.or(
+        'seniority.ilike.%c_suite%,seniority.ilike.%cxo%,title.ilike.%chief%,title.ilike.%ceo%,title.ilike.%cto%,title.ilike.%cfo%,title.ilike.%coo%,title.ilike.%cro%,title.ilike.%cpo%'
+      );
+    } else if (seniority === 'vp') {
+      q = q.or('seniority.ilike.%vp%,seniority.ilike.%vice%,title.ilike.%vp %,title.ilike.%vice president%');
+    } else {
+      q = q.or(`seniority.ilike.%${seniority}%,title.ilike.%${seniority}%`);
+    }
+  }
   if (search?.trim()) {
     const t = search.trim();
     q = q.or(`full_name.ilike.%${t}%,title.ilike.%${t}%,work_email.ilike.%${t}%`);
@@ -418,21 +526,67 @@ export async function fetchPeopleList(params: {
   const { data, count, error } = await q;
   if (error) throw new Error(error.message);
 
-  const people: Person[] = (data || []).map((row: any) => ({
-    ...row,
-    company_name: row.master_companies?.name,
-    company_domain: row.master_companies?.domain,
-    company_logo: row.master_companies?.logo_url,
-    company_employee_range: row.master_companies?.employee_range,
-    company_industry: row.master_companies?.industry,
-    company_headquarters: row.master_companies?.headquarters,
-    company_description: row.master_companies?.description,
-    company_linkedin_headcount: row.master_companies?.linkedin_headcount,
-    company_linkedin_url: row.master_companies?.linkedin_url,
-    linkedin_posts: row.raw_data?.linkedin_posts || undefined
-  }));
+  const rawRows = data || [];
+  let unlockedSet = new Set<string>();
+  const shouldMask = Boolean(clientId && viewMode === 'client');
+  if (shouldMask && rawRows.length > 0) {
+    unlockedSet = await fetchUnlockedPersonIdsForCompany(
+      clientId!,
+      rawRows.map((r: any) => r.id)
+    );
+  }
+
+  const people: Person[] = rawRows.map((row: any) => {
+    const isUnlocked = !shouldMask || unlockedSet.has(row.id);
+    return {
+      ...row,
+      work_email: isUnlocked ? row.work_email : undefined,
+      email_status: isUnlocked ? row.email_status : 'unverified',
+      company_name: row.master_companies?.name,
+      company_domain: row.master_companies?.domain,
+      company_logo: row.master_companies?.logo_url,
+      company_employee_range: row.master_companies?.employee_range,
+      company_industry: row.master_companies?.industry,
+      company_headquarters: row.master_companies?.headquarters,
+      company_description: row.master_companies?.description,
+      company_linkedin_headcount: row.master_companies?.linkedin_headcount,
+      company_linkedin_url: row.master_companies?.linkedin_url,
+      linkedin_posts: excludeRawData ? undefined : row.raw_data?.linkedin_posts || undefined
+    };
+  });
+
+  people.sort((a, b) => getPersonEnrichmentWeight(b) - getPersonEnrichmentWeight(a));
 
   return { people, totalCount: count || 0 };
+}
+
+export async function fetchPersonFullDetails(personId: string): Promise<Person | null> {
+  try {
+    const { data, error } = await supabase
+      .from('people')
+      .select(
+        '*, master_companies(id, name, domain, logo_url, description, headquarters, employee_range, industry, linkedin_url, linkedin_headcount)'
+      )
+      .eq('id', personId)
+      .maybeSingle();
+
+    if (error || !data) return null;
+    const comp = (data as any).master_companies;
+    return {
+      ...(data as any),
+      company_name: comp?.name,
+      company_domain: comp?.domain,
+      company_logo: comp?.logo_url,
+      company_description: comp?.description,
+      company_headquarters: comp?.headquarters,
+      company_employee_range: comp?.employee_range,
+      company_industry: comp?.industry,
+      company_linkedin_headcount: comp?.linkedin_headcount,
+      company_linkedin_url: comp?.linkedin_url
+    } as Person;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchCompanyPeople(companyId: string): Promise<Person[]> {
@@ -459,20 +613,30 @@ export async function fetchCompanyPeople(companyId: string): Promise<Person[]> {
   })) as Person[];
 }
 
-export async function scanCompanyRoster(companyId: string, clientId?: string | null, forceRefresh = false) {
+export async function scanCompanyRoster(
+  companyId: string,
+  clientId?: string | null,
+  forceRefresh = false,
+  ingestionSettings?: IngestionSettings
+) {
   return apiJson<{ success: boolean; totalFound: number; contactsSaved: number; skipped?: boolean; reason?: string }>(
     '/api/people/roster',
     {
       method: 'POST',
-      body: JSON.stringify({ companyId, clientId: clientId || null, forceRefresh })
+      body: JSON.stringify({
+        companyId,
+        clientId: clientId || null,
+        forceRefresh,
+        ...(ingestionSettings ? { ingestionSettings } : {})
+      })
     }
   );
 }
 
-export async function enrichSinglePerson(personId: string, clientId?: string | null) {
-  return apiJson<{ success: boolean; person: Person }>(`/api/people/${personId}/enrich`, {
+export async function enrichSinglePerson(personId: string, clientId?: string | null, forceRefresh = false) {
+  return apiJson<{ success: boolean; person: Person; cached?: boolean }>(`/api/people/${personId}/enrich`, {
     method: 'POST',
-    body: JSON.stringify({ clientId: clientId || null })
+    body: JSON.stringify({ clientId: clientId || null, forceRefresh })
   });
 }
 
@@ -555,15 +719,41 @@ export async function deletePipelineLead(leadId: string): Promise<void> {
 // ── Monitored People ─────────────────────────────────────────────────────────
 
 export async function getMonitoredPeopleCount(clientId?: string | null) {
-  let q = supabase
+  if (clientId) {
+    const { data } = await supabase
+      .from('clients')
+      .select('id, monitored_people_count, monitored_companies_count, monitored_people_last_synced_at')
+      .eq('id', clientId)
+      .maybeSingle();
+
+    return {
+      count: data?.monitored_people_count ?? 0,
+      companyCount: data?.monitored_companies_count ?? 0,
+      lastRefreshedAt: data?.monitored_people_last_synced_at || new Date().toISOString()
+    };
+  }
+
+  const { data } = await supabase
     .from('clients')
     .select('id, monitored_people_count, monitored_companies_count, monitored_people_last_synced_at');
-  if (clientId) q = q.eq('id', clientId);
-  const { data } = await q.order('created_at', { ascending: true }).limit(1).maybeSingle();
+
+  const rows = data || [];
+  let totalCount = 0;
+  let totalCompanies = 0;
+  let latestSync: string | null = null;
+
+  for (const r of rows) {
+    totalCount += Number(r.monitored_people_count) || 0;
+    totalCompanies += Number(r.monitored_companies_count) || 0;
+    if (r.monitored_people_last_synced_at && (!latestSync || r.monitored_people_last_synced_at > latestSync)) {
+      latestSync = r.monitored_people_last_synced_at;
+    }
+  }
+
   return {
-    count: data?.monitored_people_count ?? 0,
-    companyCount: data?.monitored_companies_count ?? 0,
-    lastRefreshedAt: data?.monitored_people_last_synced_at || new Date().toISOString()
+    count: totalCount,
+    companyCount: totalCompanies,
+    lastRefreshedAt: latestSync || new Date().toISOString()
   };
 }
 
@@ -609,6 +799,21 @@ export async function fetchCreditLedgerEntries(clientId?: string | null) {
   return data || [];
 }
 
+export async function fetchCreditLedgerAnalytics(params: {
+  page?: number;
+  pageSize?: number;
+  provider?: string;
+  clientId?: string | null;
+} = {}): Promise<CreditLedgerAnalyticsResponse> {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set('page', String(params.page));
+  if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+  if (params.provider && params.provider !== 'all') qs.set('provider', params.provider);
+  if (params.clientId && params.clientId !== 'all') qs.set('clientId', params.clientId);
+  const query = qs.toString();
+  return apiJson<CreditLedgerAnalyticsResponse>(`/api/credit-ledger${query ? `?${query}` : ''}`);
+}
+
 export async function fetchLiveProviderBalances() {
   return apiJson<{ leadocean: any; reoon: any }>('/api/credit-ledger/balances');
 }
@@ -629,6 +834,18 @@ export async function triggerDailyRadarNow(options: { concurrency?: number; maxC
     method: 'POST',
     body: JSON.stringify(options)
   });
+}
+
+export async function recoverDailyRadarLock(): Promise<{ ok: boolean; recovered?: boolean; message?: string }> {
+  const res = await apiJson<{ ok?: boolean; success?: boolean; recovered?: boolean; message?: string }>(
+    '/api/daily-radar/recover',
+    { method: 'POST' }
+  );
+  return {
+    ok: Boolean(res.ok ?? res.success ?? true),
+    recovered: res.recovered,
+    message: res.message
+  };
 }
 
 export async function fetchDailyRadarRuns() {

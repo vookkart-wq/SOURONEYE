@@ -13,9 +13,13 @@ export function buildProxiesRouter(): Router {
     return async (req: any, res: any) => {
       try {
         // Explicit custom header wins if supplied; NEVER forward user's Supabase JWT to AI providers
-        const customKey = typeof req.headers['x-provider-api-key'] === 'string'
-          ? req.headers['x-provider-api-key'].trim()
-          : '';
+        const rawHeader = req.headers['x-provider-api-key'];
+        const rawCustom = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+        const trimmedCustom = typeof rawCustom === 'string' ? rawCustom.trim() : '';
+        const customKey =
+          trimmedCustom && trimmedCustom !== 'undefined' && trimmedCustom !== 'null'
+            ? trimmedCustom
+            : '';
         const effectiveKey = customKey || serverKey || '';
         if (!effectiveKey) {
           res.status(400).json({ error: `API key not configured on server for ${targetBase}` });

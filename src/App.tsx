@@ -1,6 +1,16 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { Toaster } from 'sonner';
-import { PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react';
+import { Toaster, toast } from 'sonner';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  Eye,
+  Info,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  SlidersHorizontal
+} from 'lucide-react';
 import { Sidebar, type ActiveTab } from './components/Sidebar';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { RadarJobTable } from './components/RadarJobTable';
@@ -12,6 +22,7 @@ import { PersonDossierDrawer } from './components/PersonDossierDrawer';
 import type { SettingsTab } from './components/SettingsView';
 import {
   getCachedSessionUser,
+  initAuthSync,
   logoutSession,
   restoreSession
 } from './services/authService';
@@ -20,6 +31,7 @@ import {
   fetchExportsList,
   fetchJobFacetCounts,
   fetchJobsList,
+  fetchPeopleMetrics,
   fetchRadarBucketCounts,
   fetchRadarMetrics
 } from './services/dataService';
@@ -77,23 +89,96 @@ const ViewLoader = () => (
   <div className="flex items-center justify-center py-24 text-xs text-slate-400">Loading view…</div>
 );
 
+function getInitialAuthView(): 'home' | 'login' {
+  if (typeof window === 'undefined') return 'home';
+  const params = new URLSearchParams(window.location.search);
+  if (
+    params.get('view') === 'login' ||
+    params.get('tab') === 'login' ||
+    params.get('invite') !== null ||
+    window.location.pathname.startsWith('/login') ||
+    window.location.hash.includes('access_token')
+  ) {
+    return 'login';
+  }
+  return 'home';
+}
+
+function getSectionLabel(tab: ActiveTab): string {
+  switch (tab) {
+    case 'dashboard':
+      return 'Executive Overview';
+    case 'jobs':
+      return 'Requisition Radar';
+    case 'top_hiring':
+      return 'Top Hiring Accounts';
+    case 'companies':
+      return 'Target Accounts';
+    case 'people':
+      return 'Decision Makers';
+    case 'downloads':
+      return 'Downloads & Exports';
+    case 'ledger':
+      return 'API Credit Ledger';
+    case 'settings':
+      return 'Settings';
+    default:
+      return 'Workspace';
+  }
+}
+
+function AppToaster() {
+  return (
+    <Toaster
+      position="bottom-right"
+      toastOptions={{
+        className:
+          '!bg-[#FFFBEB] !border-amber-300/90 !text-amber-950 font-sans font-medium text-xs rounded-xl shadow-[0_8px_24px_rgba(217,119,6,0.14)]',
+        classNames: {
+          toast:
+            '!bg-[#FFFBEB] !border-amber-300/90 !text-amber-950 font-sans font-medium text-xs rounded-xl shadow-[0_8px_24px_rgba(217,119,6,0.14)]',
+          success: '!bg-[#FFFBEB] !border-amber-300/90 !text-amber-950 shadow-[0_8px_24px_rgba(217,119,6,0.14)]',
+          info: '!bg-[#FFFBEB] !border-amber-300/90 !text-amber-950 shadow-[0_8px_24px_rgba(217,119,6,0.14)]',
+          warning: '!bg-[#FFFBEB] !border-amber-400 !text-amber-950 shadow-[0_8px_24px_rgba(217,119,6,0.14)]',
+          error: '!bg-[#FEF2F2] !border-rose-300/90 !text-rose-950 shadow-[0_8px_24px_rgba(244,63,94,0.12)]',
+          loading: '!bg-[#FFFBEB] !border-amber-300/90 !text-amber-950 shadow-[0_8px_24px_rgba(217,119,6,0.14)]'
+        }
+      }}
+      icons={{
+        success: (
+          <div className="w-5 h-5 rounded-full bg-amber-100/90 border border-amber-300/80 flex items-center justify-center text-amber-700 shrink-0">
+            <Check className="w-3.5 h-3.5 text-amber-700 stroke-[2.8]" />
+          </div>
+        ),
+        info: (
+          <div className="w-5 h-5 rounded-full bg-amber-100/90 border border-amber-300/80 flex items-center justify-center text-amber-700 shrink-0">
+            <Info className="w-3.5 h-3.5 text-amber-700 stroke-[2.5]" />
+          </div>
+        ),
+        warning: (
+          <div className="w-5 h-5 rounded-full bg-amber-100/90 border border-amber-300/80 flex items-center justify-center text-amber-700 shrink-0">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-700 stroke-[2.5]" />
+          </div>
+        ),
+        error: (
+          <div className="w-5 h-5 rounded-full bg-rose-100/90 border border-rose-300/80 flex items-center justify-center text-rose-700 shrink-0">
+            <AlertCircle className="w-3.5 h-3.5 text-rose-700 stroke-[2.5]" />
+          </div>
+        )
+      }}
+    />
+  );
+}
+
 export default function App() {
   const initialParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getCachedSessionUser());
-  const [authView, setAuthView] = useState<'home' | 'login'>(() => {
-    if (typeof window === 'undefined') return 'home';
-    if (
-      initialParams.get('view') === 'login' ||
-      initialParams.get('invite') !== null ||
-      window.location.pathname.startsWith('/login') ||
-      window.location.hash.includes('access_token')
-    ) {
-      return 'login';
-    }
-    return 'home';
-  });
+  const [authView, setAuthView] = useState<'home' | 'login'>(getInitialAuthView);
+  const [showPublicHome, setShowPublicHome] = useState<boolean>(
+    () => typeof window !== 'undefined' && initialParams.get('view') === 'home'
+  );
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(
     () => (initialParams.get('tab') as ActiveTab) || 'dashboard'
@@ -107,18 +192,33 @@ export default function App() {
     if (cached && cached.role !== 'super_admin') return cached.clientId;
     return initialParams.get('client') || null;
   });
+  const [viewMode, setViewMode] = useState<'admin' | 'client'>(() => {
+    const cached = getCachedSessionUser();
+    if (cached && cached.role !== 'super_admin') return 'client';
+    if (initialParams.get('mode') === 'client') return 'client';
+    return 'admin';
+  });
 
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('souroneye_sidebar_collapsed');
+      if (saved !== null) return saved === 'true';
+    }
+    return false;
+  });
   const [manualCollapse, setManualCollapse] = useState(false);
 
   const [metrics, setMetrics] = useState<RadarMetrics | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(false);
+  const [totalPeopleCount, setTotalPeopleCount] = useState(0);
 
   const [jobs, setJobs] = useState<MasterJob[]>([]);
   const [totalJobsCount, setTotalJobsCount] = useState(0);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [jobSearch, setJobSearch] = useState('');
   const [jobPage, setJobPage] = useState(1);
+  const [jobPageSize, setJobPageSize] = useState(25);
+  const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(new Set());
   const [filters, setFilters] = useState<JobFilterState>(DEFAULT_FILTERS);
   const [bucketCounts, setBucketCounts] = useState<RadarBucketCounts>({
     today: 0,
@@ -138,7 +238,8 @@ export default function App() {
   const [peopleBridgeDomains, setPeopleBridgeDomains] = useState<string[]>([]);
   const [pendingExportsCount, setPendingExportsCount] = useState(0);
   const [pendingQueueCount, setPendingQueueCount] = useState(0);
-  const [settingsTab] = useState<SettingsTab>('general');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
 
   // Drawers & Modals
   const [drawerJob, setDrawerJob] = useState<MasterJob | null>(null);
@@ -150,15 +251,50 @@ export default function App() {
   const [enrichmentModalOpen, setEnrichmentModalOpen] = useState(false);
   const [radarModalOpen, setRadarModalOpen] = useState(false);
 
-  // Sync Supabase auth & backend cookie on mount
+  // Sync Supabase auth & backend cookie on mount and via onAuthStateChange
   useEffect(() => {
     restoreSession().then((user) => {
       setCurrentUser(user);
       if (user && user.role !== 'super_admin') {
         setSelectedClientId(user.clientId);
+        setViewMode('client');
       }
     });
+    const unsubscribe = initAuthSync((user) => {
+      setCurrentUser(user);
+      if (user && user.role !== 'super_admin') {
+        setSelectedClientId(user.clientId);
+        setViewMode('client');
+      }
+    });
+    return unsubscribe;
   }, []);
+
+  // Sync browser back/forward button navigation
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      setAuthView(getInitialAuthView());
+      setShowPublicHome(params.get('view') === 'home');
+      const urlTab = params.get('tab') as ActiveTab | null;
+      if (urlTab) setActiveTab(urlTab);
+      const urlBucket = params.get('bucket') as RadarBucket | null;
+      if (urlBucket) setBucket(urlBucket);
+      const urlClient = params.get('client');
+      if (urlClient !== null) setSelectedClientId(urlClient || null);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Dynamic document title
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const activeClient = clients.find((c) => c.id === selectedClientId);
+    const brand = activeClient?.name?.trim() || currentUser?.clientName?.trim() || 'Souron Eye';
+    document.title = `${brand} — Autonomous Recruitment Intelligence & 24/7 Hiring Signal Infrastructure`;
+  }, [clients, selectedClientId, currentUser?.clientName]);
 
   // Auto-collapse sidebar on compact laptop viewports when browsing Job Board
   useEffect(() => {
@@ -170,15 +306,16 @@ export default function App() {
 
   // Sync URL query params for deep-linking
   useEffect(() => {
-    if (!currentUser || typeof window === 'undefined') return;
+    if (!currentUser || showPublicHome || typeof window === 'undefined') return;
     const url = new URL(window.location.href);
+    url.searchParams.delete('view');
     url.searchParams.set('tab', activeTab);
     if (activeTab === 'jobs') url.searchParams.set('bucket', bucket);
     else url.searchParams.delete('bucket');
     if (selectedClientId) url.searchParams.set('client', selectedClientId);
     else url.searchParams.delete('client');
     window.history.replaceState({}, '', url.pathname + url.search);
-  }, [currentUser, activeTab, bucket, selectedClientId]);
+  }, [currentUser, showPublicHome, activeTab, bucket, selectedClientId]);
 
   const loadClients = useCallback(() => {
     if (!currentUser) return;
@@ -191,10 +328,14 @@ export default function App() {
     fetchRadarMetrics(selectedClientId)
       .then(setMetrics)
       .finally(() => setMetricsLoading(false));
+    fetchPeopleMetrics(selectedClientId)
+      .then((res) => setTotalPeopleCount(res.totalPeople || 0))
+      .catch(() => {});
     fetchExportsList(selectedClientId)
       .then((res) => setPendingExportsCount((res.exports || []).filter((e) => e.status === 'processing').length))
       .catch(() => {});
-    apiJson<{ pendingCompanies: number }>('/api/tam/jobs')
+    const qs = selectedClientId ? `?clientId=${encodeURIComponent(selectedClientId)}` : '';
+    apiJson<{ pendingCompanies: number }>(`/api/tam/jobs${qs}`)
       .then((res) => setPendingQueueCount(res.pendingCompanies || 0))
       .catch(() => {});
   }, [currentUser, selectedClientId]);
@@ -208,7 +349,7 @@ export default function App() {
         clientId: selectedClientId,
         search: jobSearch,
         page: jobPage,
-        pageSize: 25,
+        pageSize: jobPageSize,
         filters
       }),
       fetchRadarBucketCounts({ clientId: selectedClientId, search: jobSearch, filters }),
@@ -221,7 +362,7 @@ export default function App() {
         setFacets(facetsRes);
       })
       .finally(() => setJobsLoading(false));
-  }, [currentUser, activeTab, bucket, selectedClientId, jobSearch, jobPage, filters]);
+  }, [currentUser, activeTab, bucket, selectedClientId, jobSearch, jobPage, jobPageSize, filters]);
 
   useEffect(() => {
     loadClients();
@@ -232,16 +373,48 @@ export default function App() {
     loadJobs();
   }, [loadJobs]);
 
+  const handleToggleSidebar = () => {
+    setIsSidebarCollapsed((p) => {
+      const next = !p;
+      try {
+        localStorage.setItem('souroneye_sidebar_collapsed', String(next));
+      } catch {}
+      return next;
+    });
+    setManualCollapse(true);
+  };
+
+  const handleToggleViewMode = (mode: 'admin' | 'client') => {
+    if (currentUser?.role !== 'super_admin') return;
+    setViewMode(mode);
+    if (mode === 'client' && (activeTab === 'people' || activeTab === 'ledger')) {
+      setActiveTab('dashboard');
+    }
+  };
+
   if (!currentUser) {
     if (authView === 'login') {
       return (
         <>
-          <Toaster position="top-right" richColors />
+          <AppToaster />
           <LoginView
-            onBack={() => setAuthView('home')}
+            onBack={() => {
+              setAuthView('home');
+              try {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('view');
+                window.history.pushState({}, '', url.pathname + url.search);
+              } catch {}
+            }}
             onLogin={(user) => {
               setCurrentUser(user);
-              if (user.role !== 'super_admin') setSelectedClientId(user.clientId);
+              setShowPublicHome(false);
+              if (user.role !== 'super_admin') {
+                setSelectedClientId(user.clientId);
+                setViewMode('client');
+              } else {
+                setViewMode('admin');
+              }
             }}
           />
         </>
@@ -249,27 +422,111 @@ export default function App() {
     }
     return (
       <>
-        <Toaster position="top-right" richColors />
-        <LandingPage onLoginClick={() => setAuthView('login')} />
+        <AppToaster />
+        <LandingPage
+          isLoggedIn={false}
+          onLoginClick={() => {
+            setAuthView('login');
+            try {
+              const url = new URL(window.location.href);
+              url.searchParams.set('view', 'login');
+              window.history.pushState({}, '', url.pathname + url.search);
+            } catch {}
+          }}
+        />
+      </>
+    );
+  }
+
+  if (showPublicHome) {
+    return (
+      <>
+        <AppToaster />
+        <LandingPage
+          isLoggedIn={true}
+          onLoginClick={() => {
+            setShowPublicHome(false);
+            try {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('view');
+              window.history.pushState({}, '', url.pathname + url.search);
+            } catch {}
+          }}
+        />
       </>
     );
   }
 
   const isSuperAdmin = currentUser.role === 'super_admin';
-  const viewMode: 'admin' | 'client' = isSuperAdmin && !selectedClientId ? 'admin' : 'client';
+  const effectiveViewMode: 'admin' | 'client' = isSuperAdmin ? viewMode : 'client';
+  const currentClient = clients.find((c) => c.id === selectedClientId);
+
+  const openCompanyRosterDrawer = (account: {
+    companyId: string;
+    companyName: string;
+    domain?: string;
+    logoUrl?: string | null;
+    headquarters?: string | null;
+    employeeRange?: string | null;
+    linkedinHeadcount?: number | null;
+    linkedinUrl?: string | null;
+    createdAt?: string;
+    job?: MasterJob;
+  }) => {
+    setHiringTeamInitialTab('all_contacts');
+    if (account.job) {
+      setHiringTeamJob(account.job);
+      return;
+    }
+    setHiringTeamJob({
+      id: `company-${account.companyId}`,
+      company_id: account.companyId,
+      linkedin_job_id: `company-${account.companyId}`,
+      title: 'Company Directory',
+      location: account.headquarters || '',
+      workplace_type: 'On-site',
+      employment_type: 'Full-time',
+      seniority_level: 'Not Applicable',
+      department: 'All Departments',
+      posted_date: account.createdAt || new Date().toISOString(),
+      job_url: account.linkedinUrl || '',
+      created_at: account.createdAt || new Date().toISOString(),
+      company_name: account.companyName,
+      company_domain: account.domain ?? undefined,
+      company_logo: account.logoUrl ?? undefined,
+      company_employee_range: account.employeeRange ?? undefined,
+      company_linkedin_headcount: account.linkedinHeadcount ?? undefined
+    });
+  };
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex">
-      <Toaster position="top-right" richColors />
+      <AppToaster />
 
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => {
+          if (tab === 'settings') setSettingsTab('general');
+          setActiveTab(tab);
+        }}
+        onOpenManageAgencies={() => {
+          setSettingsTab('agencies');
+          setActiveTab('settings');
+        }}
+        onOpenHome={() => {
+          setShowPublicHome(true);
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('view', 'home');
+            window.history.pushState({}, '', url.pathname + url.search);
+          } catch {}
+        }}
         clients={clients}
         selectedClientId={selectedClientId}
         onSelectClient={(cid) => {
           setSelectedClientId(cid);
           setJobPage(1);
+          setSelectedJobIds(new Set());
         }}
         onOpenUpload={() => setUploadModalOpen(true)}
         onOpenBatchRadar={() => setRadarModalOpen(true)}
@@ -277,51 +534,87 @@ export default function App() {
         freshJobsToday={metrics?.jobsToday ?? 0}
         pendingExportsCount={pendingExportsCount}
         pendingQueueCount={pendingQueueCount}
-        viewMode={viewMode}
+        viewMode={effectiveViewMode}
         currentUser={currentUser}
         isCollapsed={isSidebarCollapsed}
         onLogout={async () => {
           await logoutSession();
           setCurrentUser(null);
+          setShowPublicHome(false);
           setAuthView('home');
         }}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
-        <header className="h-14 bg-white/90 backdrop-blur border-b border-amber-200/80 px-5 flex items-center justify-between sticky top-0 z-20">
-          <div className="flex items-center gap-3">
+        <header className="h-14 bg-white/95 backdrop-blur border-b border-amber-200/80 px-5 flex items-center justify-between sticky top-0 z-20 gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              onClick={() => {
-                setIsSidebarCollapsed((p) => !p);
-                setManualCollapse(true);
-              }}
-              className="p-1.5 rounded-lg border border-amber-200 text-slate-600 hover:bg-amber-50 cursor-pointer"
-              title="Toggle Sidebar"
+              onClick={handleToggleSidebar}
+              className="p-1.5 rounded-lg border border-amber-200 text-slate-600 hover:bg-amber-50 cursor-pointer shrink-0"
+              title={isSidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
             >
               {isSidebarCollapsed ? (
-                <PanelLeftOpen className="w-4 h-4" />
+                <PanelLeftOpen className="w-4 h-4 text-amber-600" />
               ) : (
                 <PanelLeftClose className="w-4 h-4" />
               )}
             </button>
-            <h1 className="text-sm font-bold text-slate-900 capitalize">
-              {activeTab.replace('_', ' ')}
-            </h1>
+            <div className="flex items-center gap-1.5 min-w-0 truncate">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-semibold hidden sm:inline">
+                {selectedClientId ? currentClient?.name || 'Workspace' : 'Workspace'} /
+              </span>
+              <h1 className="text-sm font-bold text-slate-900 truncate">
+                {getSectionLabel(activeTab)}
+              </h1>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              loadMetricsAndCounts();
-              loadJobs();
-            }}
-            className="px-3 py-1.5 rounded-xl btn-amber-soft text-xs flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {isSuperAdmin && (
+              <div className="apple-segmented hidden sm:inline-flex">
+                <button
+                  type="button"
+                  onClick={() => handleToggleViewMode('client')}
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                    effectiveViewMode === 'client'
+                      ? 'bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Client View</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleViewMode('admin')}
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                    effectiveViewMode === 'admin'
+                      ? 'bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Admin Console</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                loadMetricsAndCounts();
+                if (activeTab === 'jobs') loadJobs();
+                else setRefreshTrigger((n) => n + 1);
+                toast.success('Workspace refreshed');
+              }}
+              className="px-3 py-1.5 rounded-xl btn-amber-soft text-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          </div>
         </header>
 
         {/* Main View */}
@@ -329,9 +622,14 @@ export default function App() {
           {activeTab === 'dashboard' && (
             <OverviewDashboard
               metrics={metrics}
+              totalPeopleCount={totalPeopleCount}
               loading={metricsLoading}
               selectedClientId={selectedClientId}
+              clientName={currentClient?.name}
+              viewMode={effectiveViewMode}
               isSuperAdmin={isSuperAdmin}
+              refreshTrigger={refreshTrigger}
+              onRefresh={loadMetricsAndCounts}
               onNavigateToJobs={(b, q) => {
                 if (b) setBucket(b);
                 if (q !== undefined) setJobSearch(q);
@@ -361,8 +659,12 @@ export default function App() {
                 setJobPage(1);
               }}
               page={jobPage}
-              pageSize={25}
+              pageSize={jobPageSize}
               onPageChange={setJobPage}
+              onPageSizeChange={(sz) => {
+                setJobPageSize(sz);
+                setJobPage(1);
+              }}
               filters={filters}
               facets={facets}
               onFiltersChange={(next) => {
@@ -376,9 +678,20 @@ export default function App() {
               }}
               selectedClientId={selectedClientId}
               isSuperAdmin={isSuperAdmin}
+              selectedIds={selectedJobIds}
+              onSelectionChange={setSelectedJobIds}
               onOpenJobDetails={(j) => setDrawerJob(j)}
+              onOpenHiringTeam={(j) => {
+                setHiringTeamInitialTab('hiring_team');
+                setHiringTeamJob(j);
+              }}
+              onOpenExports={() => setActiveTab('downloads')}
+              exportsCount={pendingExportsCount}
               onFindPeopleDomains={(domains) => {
                 setPeopleBridgeDomains(domains);
+                if (isSuperAdmin && effectiveViewMode !== 'admin') {
+                  setViewMode('admin');
+                }
                 setActiveTab('people');
               }}
               onExportQueued={loadMetricsAndCounts}
@@ -389,12 +702,14 @@ export default function App() {
             {activeTab === 'top_hiring' && (
               <TopHiringAccountsTable
                 selectedClientId={selectedClientId}
+                viewMode={effectiveViewMode}
                 onViewCompanyJobs={(companyName) => {
                   setJobSearch(companyName);
                   setBucket('all');
                   setJobPage(1);
                   setActiveTab('jobs');
                 }}
+                onOpenContacts={(acc) => openCompanyRosterDrawer(acc)}
               />
             )}
 
@@ -402,36 +717,30 @@ export default function App() {
               <CompanyPoolTable
                 selectedClientId={selectedClientId}
                 isSuperAdmin={isSuperAdmin}
+                refreshTrigger={refreshTrigger}
                 onRefreshMetrics={loadMetricsAndCounts}
-                onOpenCompanyRoster={(comp) => {
-                  setHiringTeamInitialTab('all_contacts');
-                  setHiringTeamJob({
-                    id: `company-${comp.id}`,
-                    company_id: comp.id,
-                    linkedin_job_id: `company-${comp.id}`,
-                    title: 'Company Directory',
-                    location: comp.headquarters || '',
-                    workplace_type: 'On-site',
-                    employment_type: 'Full-time',
-                    seniority_level: 'Not Applicable',
-                    department: 'All Departments',
-                    posted_date: comp.created_at,
-                    job_url: comp.linkedin_url || '',
-                    created_at: comp.created_at,
-                    company_name: comp.name,
-                    company_domain: comp.domain ?? undefined,
-                    company_logo: comp.logo_url ?? undefined,
-                    company_employee_range: comp.employee_range ?? undefined,
-                    company_linkedin_headcount: comp.linkedin_headcount ?? undefined
-                  });
-                }}
+                onOpenCompanyRoster={(comp) =>
+                  openCompanyRosterDrawer({
+                    companyId: comp.id,
+                    companyName: comp.name,
+                    domain: comp.domain ?? undefined,
+                    logoUrl: comp.logo_url,
+                    headquarters: comp.headquarters,
+                    employeeRange: comp.employee_range,
+                    linkedinHeadcount: comp.linkedin_headcount,
+                    linkedinUrl: comp.linkedin_url,
+                    createdAt: comp.created_at
+                  })
+                }
               />
             )}
 
-            {activeTab === 'people' && isSuperAdmin && (
+            {activeTab === 'people' && isSuperAdmin && effectiveViewMode === 'admin' && (
               <PeopleDirectoryTable
                 selectedClientId={selectedClientId}
                 initialDomains={peopleBridgeDomains}
+                viewMode={effectiveViewMode}
+                refreshTrigger={refreshTrigger}
                 onOpenDossier={(person) => setDossierState({ person })}
               />
             )}
@@ -439,12 +748,18 @@ export default function App() {
             {activeTab === 'downloads' && (
               <DownloadsView
                 selectedClientId={selectedClientId}
+                refreshTrigger={refreshTrigger}
                 onExportsChanged={loadMetricsAndCounts}
+                onGoToJobs={() => setActiveTab('jobs')}
               />
             )}
 
-            {activeTab === 'ledger' && isSuperAdmin && (
-              <CreditLedgerView selectedClientId={selectedClientId} />
+            {activeTab === 'ledger' && isSuperAdmin && effectiveViewMode === 'admin' && (
+              <CreditLedgerView
+                selectedClientId={selectedClientId}
+                clients={clients}
+                refreshTrigger={refreshTrigger}
+              />
             )}
 
             {activeTab === 'settings' && (
@@ -453,6 +768,7 @@ export default function App() {
                 selectedClientId={selectedClientId}
                 clients={clients}
                 currentUser={currentUser}
+                viewMode={effectiveViewMode}
                 onRefreshClients={loadClients}
                 onSelectClient={setSelectedClientId}
               />

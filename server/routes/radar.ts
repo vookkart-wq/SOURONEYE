@@ -7,6 +7,7 @@ import { parseBatchJobsHtml } from '../../shared/jobHtmlParser.ts';
 import {
   executeDailyRadarScan,
   getScheduleConfig,
+  recoverStuckRadarSweep,
   saveScheduleConfig
 } from '../services/radarEngine.ts';
 
@@ -42,7 +43,12 @@ radarRouter.post('/daily-radar/run-now', requireSuperAdmin, async (req, res) => 
     console.error('[RadarRoute] Background manual sweep error:', err);
   });
 
-  res.json({ started: true, message: 'Daily Radar sweep initiated on server' });
+  res.json({ started: true, success: true, message: 'Daily Radar sweep initiated on server' });
+});
+
+radarRouter.post('/daily-radar/recover', requireSuperAdmin, async (_req, res) => {
+  const result = await recoverStuckRadarSweep(true);
+  res.json({ success: true, ...result });
 });
 
 radarRouter.get('/daily-radar/runs', requireSuperAdmin, async (_req, res) => {
@@ -55,7 +61,7 @@ radarRouter.get('/daily-radar/runs', requireSuperAdmin, async (_req, res) => {
   res.json({ runs: data || [] });
 });
 
-radarRouter.post('/scan-company', async (req, res) => {
+radarRouter.post('/scan-company', requireSuperAdmin, async (req, res) => {
   const companyId = String(req.body?.companyId || '').trim();
   if (!companyId) {
     res.status(400).json({ error: 'Missing companyId' });

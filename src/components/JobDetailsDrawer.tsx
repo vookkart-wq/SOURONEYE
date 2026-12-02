@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Briefcase,
   Building2,
   ChevronRight,
@@ -16,7 +17,9 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { MasterJob } from '@shared/types';
-import { hydrateJobOnServer } from '@/services/dataService';
+import { fetchCompanyPeople, hydrateJobOnServer } from '@/services/dataService';
+import { rankHiringTeam } from '@/services/aiService';
+import { supabase } from '@/lib/supabase';
 import { formatRelativeTime } from '@shared/dateUtils';
 import { CompanyLogo } from './CompanyLogo';
 
@@ -25,6 +28,42 @@ interface JobDetailsDrawerProps {
   onClose: () => void;
   onOpenHiringTeam: (job: MasterJob) => void;
   onJobUpdated?: (job: MasterJob) => void;
+}
+
+function inferSeniorityFromTitle(title: string): string | undefined {
+  if (!title) return undefined;
+  const t = title.toLowerCase();
+  if (t.includes('intern') || t.includes('co-op') || t.includes('trainee') || t.includes('fellow')) {
+    return 'Internship';
+  }
+  if (t.includes('director') || t.includes('head of') || t.includes('head,')) {
+    return 'Director';
+  }
+  if (
+    t.includes('vp') ||
+    t.includes('vice president') ||
+    t.includes('chief') ||
+    t.includes('c-level') ||
+    t.includes('cto') ||
+    t.includes('ceo') ||
+    t.includes('cfo') ||
+    t.includes('president')
+  ) {
+    return 'Executive';
+  }
+  if (
+    t.includes('senior') ||
+    t.includes('sr.') ||
+    t.includes('sr ') ||
+    t.includes('lead') ||
+    t.includes('staff') ||
+    t.includes('principal') ||
+    t.includes('architect') ||
+    t.includes('manager')
+  ) {
+    return 'Mid-Senior level';
+  }
+  return undefined;
 }
 
 function formatDescriptionText(text: string): string {
@@ -48,22 +87,88 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
 }) => {
   const [currentJob, setCurrentJob] = useState<MasterJob | null>(job);
   const [hydrating, setHydrating] = useState(false);
+  const [hydrateError, setHydrateError] = useState<string | null>(null);
+  const [companySnapshot, setCompanySnapshot] = useState<{
+    headquarters?: string | null;
+    description?: string | null;
+    employee_range?: string | null;
+    industry?: string | null;
+  } | null>(null);
+
+  const prewarmTargetContacts = async (activeJob: MasterJob, cancelledRef: { cancelled: boolean }) => {
+    const existing = activeJob.ai_target_contacts || activeJob.jev_raw?.ai_target_contacts;
+    const isRealAi = existing?.primary && !existing.model_used?.includes('algorithmic');
+    if (isRealAi || !activeJob.company_id) return;
+
+    try {
+      const people = await fetchCompanyPeople(activeJob.company_id);
+      if (cancelledRef.cancelled || people.length === 0) return;
+      const ranked = await rankHiringTeam(
+        activeJob,
+        people,
+        activeJob.company_linkedin_headcount,
+        activeJob.company_employee_range,
+        false
+      );
+      if (!cancelledRef.cancelled && ranked.savedTargetContacts) {
+        const merged = { ...activeJob, ai_target_contacts: ranked.savedTargetContacts };
+        setCurrentJob(merged);
+        onJobUpdated?.(merged);
+      }
+    } catch {
+      // Non-blocking background pre-warm
+    }
+  };
 
   useEffect(() => {
     setCurrentJob(job);
-    if (job && (!job.description || job.description.trim().length < 40)) {
+    setHydrateError(null);
+    setCompanySnapshot(null);
+
+    if (!job) return;
+    const cancelledRef = { cancelled: false };
+
+    if (job.company_id) {
+      supabase
+        .from('master_companies')
+        .select('headquarters, description, employee_range, industry')
+        .eq('id', job.company_id)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!cancelledRef.cancelled && data) setCompanySnapshot(data);
+        });
+    }
+
+    if (!job.description || job.description.trim().length < 40) {
       setHydrating(true);
       hydrateJobOnServer(job.id)
         .then((updated) => {
-          if (updated) {
+          if (cancelledRef.cancelled) return;
+          if (updated && updated.description) {
             const merged = { ...job, ...updated };
             setCurrentJob(merged);
             onJobUpdated?.(merged);
+            setHydrateError(null);
+            prewarmTargetContacts(merged, cancelledRef);
+          } else {
+            setHydrateError('LinkedIn job posting is temporarily unavailable or could not be scraped.');
           }
         })
-        .catch(() => {})
-        .finally(() => setHydrating(false));
+        .catch((err: any) => {
+          if (!cancelledRef.cancelled) {
+            setHydrateError(err?.message || 'Could not fetch job posting from LinkedIn');
+          }
+        })
+        .finally(() => {
+          if (!cancelledRef.cancelled) setHydrating(false);
+        });
+    } else {
+      prewarmTargetContacts(job, cancelledRef);
     }
+
+    return () => {
+      cancelledRef.cancelled = true;
+    };
   }, [job?.id]);
 
   useEffect(() => {
@@ -79,16 +184,22 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
 
   const handleManualHydrate = async () => {
     setHydrating(true);
+    setHydrateError(null);
     try {
       const updated = await hydrateJobOnServer(currentJob.id);
-      if (updated) {
+      if (updated && updated.description) {
         const merged = { ...currentJob, ...updated };
         setCurrentJob(merged);
         onJobUpdated?.(merged);
         toast.success('Job description refreshed');
+        prewarmTargetContacts(merged, { cancelled: false });
+      } else {
+        setHydrateError('Could not retrieve job description from LinkedIn.');
       }
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to load job details');
+      const msg = err?.message || 'Failed to load job details';
+      setHydrateError(msg);
+      toast.error(msg);
     } finally {
       setHydrating(false);
     }
@@ -157,7 +268,7 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
             </button>
           </div>
 
-          {/* V1 Action Toolbar */}
+          {/* Action Toolbar */}
           <div className="flex items-center justify-between gap-3 mt-4 pt-4 border-t border-amber-100/80">
             <div className="flex items-center space-x-2">
               <button
@@ -198,7 +309,7 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* 4 LinkedIn Criteria Tiles (V1 Layout) */}
+          {/* 4 LinkedIn Criteria Tiles */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3 bg-[#F8FAFC] rounded-xl border border-amber-200/80">
               <div className="flex items-center space-x-1.5 text-[11px] font-semibold text-[#64748B]">
@@ -208,7 +319,9 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
               <div className="text-xs font-bold text-[#1E293B] mt-1 truncate">
                 {currentJob.seniority_level && currentJob.seniority_level !== 'Not Applicable'
                   ? currentJob.seniority_level
-                  : criteria['Seniority level'] || 'Not Specified'}
+                  : criteria['Seniority level'] && criteria['Seniority level'] !== 'Not Applicable'
+                  ? criteria['Seniority level']
+                  : inferSeniorityFromTitle(currentJob.title) || 'Mid-Senior level'}
               </div>
             </div>
 
@@ -235,10 +348,10 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
             <div className="p-3 bg-[#F8FAFC] rounded-xl border border-amber-200/80">
               <div className="flex items-center space-x-1.5 text-[11px] font-semibold text-[#64748B]">
                 <Building2 className="w-3.5 h-3.5 text-[#D97706]" />
-                <span>Workplace</span>
+                <span>Industry</span>
               </div>
               <div className="text-xs font-bold text-[#1E293B] mt-1 truncate">
-                {currentJob.workplace_type || criteria['Industries'] || 'On-site'}
+                {currentJob.industries || criteria['Industries'] || companySnapshot?.industry || 'Technology'}
               </div>
             </div>
           </div>
@@ -266,7 +379,9 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
               <div className="flex items-center justify-between gap-3 pt-0.5">
                 <div>
                   <div className="text-xs font-bold text-[#1E293B]">
-                    {targetContacts.primary.name || targetContacts.primary.title}
+                    {targetContacts.primary.name && !targetContacts.primary.name.includes('*')
+                      ? targetContacts.primary.name
+                      : targetContacts.primary.title}
                   </div>
                   <div className="text-[11px] text-[#64748B]">
                     {targetContacts.primary.title}
@@ -298,11 +413,24 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <h4 className="text-sm font-bold text-[#1E293B] truncate">{currentJob.job_poster.name}</h4>
-                  {currentJob.job_poster.title && (
-                    <p className="text-xs text-[#64748B] truncate">{currentJob.job_poster.title}</p>
+                <div className="flex items-center space-x-3 min-w-0">
+                  {currentJob.job_poster.photo_url ? (
+                    <img
+                      src={currentJob.job_poster.photo_url}
+                      alt={currentJob.job_poster.name}
+                      className="w-12 h-12 rounded-full object-cover border-2 border-white shadow-xs shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-full bg-[#D97706] text-white font-bold text-sm flex items-center justify-center border-2 border-white shadow-xs shrink-0">
+                      {currentJob.job_poster.name.slice(0, 2).toUpperCase()}
+                    </div>
                   )}
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-[#1E293B] truncate">{currentJob.job_poster.name}</h4>
+                    {currentJob.job_poster.title && (
+                      <p className="text-xs text-[#64748B] truncate">{currentJob.job_poster.title}</p>
+                    )}
+                  </div>
                 </div>
                 {currentJob.job_poster.profile_url && (
                   <a
@@ -315,6 +443,35 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* Scrape Failure Error Card */}
+          {hydrateError && !currentJob.description && !hydrating && (
+            <div className="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 space-y-3">
+              <div className="flex items-center space-x-2">
+                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+                <h4 className="font-semibold text-sm">Could not load job description</h4>
+              </div>
+              <p className="text-xs text-amber-800 leading-relaxed">{hydrateError}</p>
+              <div className="flex items-center space-x-3 pt-1">
+                <button
+                  type="button"
+                  onClick={handleManualHydrate}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors cursor-pointer"
+                >
+                  Retry
+                </button>
+                <a
+                  href={currentJob.job_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center space-x-1 text-xs font-medium text-amber-900 underline hover:text-amber-950"
+                >
+                  <span>Open directly on LinkedIn</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
               </div>
             </div>
           )}
@@ -338,6 +495,46 @@ export const JobDetailsDrawer: React.FC<JobDetailsDrawerProps> = ({
               </div>
             )}
           </div>
+
+          {/* About the Company Snapshot */}
+          {companySnapshot && (companySnapshot.description || companySnapshot.headquarters || companySnapshot.industry) && (
+            <div className="p-4 rounded-2xl bg-white border border-amber-200/80 space-y-2 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-bold text-xs text-[#1E293B] flex items-center space-x-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-[#64748B]" />
+                  <span>About {currentJob.company_name}</span>
+                </h4>
+                {companySnapshot.headquarters && (
+                  <span className="text-[11px] text-[#64748B] flex items-center space-x-1">
+                    <MapPin className="w-3 h-3 text-[#94A3B8]" />
+                    <span>{companySnapshot.headquarters}</span>
+                  </span>
+                )}
+              </div>
+
+              {companySnapshot.description && (
+                <p className="text-[11px] text-[#64748B] leading-relaxed line-clamp-3">
+                  {companySnapshot.description}
+                </p>
+              )}
+
+              <div className="flex items-center space-x-4 pt-1 text-[11px] text-[#64748B]">
+                {(companySnapshot.employee_range || currentJob.company_employee_range) && (
+                  <span>
+                    Size:{' '}
+                    <strong className="text-[#1E293B] font-mono">
+                      {companySnapshot.employee_range || currentJob.company_employee_range}
+                    </strong>
+                  </span>
+                )}
+                {companySnapshot.industry && (
+                  <span>
+                    Industry: <strong className="text-[#1E293B]">{companySnapshot.industry}</strong>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -49,7 +49,7 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
 
   let q = supabase
     .from('background_jobs')
-    .select('id, job_type, client_id, status, progress, error_message, created_at, updated_at')
+    .select('id, job_type, client_id, payload, status, progress, error_message, created_at, updated_at')
     .in('job_type', ['tam_ingest', 'company_enrich', 'job_hydrate_classify', 'roster_enrich'])
     .order('created_at', { ascending: false })
     .limit(50);
@@ -62,10 +62,18 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
     return;
   }
 
-  const { count: pendingCompanies } = await supabase
-    .from('master_companies')
-    .select('id', { count: 'exact', head: true })
-    .in('status', ['pending_enrichment', 'enriching']);
+  const pendingQuery = clientId
+    ? supabase
+        .from('master_companies')
+        .select('id, client_tams!inner(client_id)', { count: 'exact', head: true })
+        .eq('client_tams.client_id', clientId)
+        .in('status', ['pending_enrichment', 'enriching'])
+    : supabase
+        .from('master_companies')
+        .select('id', { count: 'exact', head: true })
+        .in('status', ['pending_enrichment', 'enriching']);
+
+  const { count: pendingCompanies } = await pendingQuery;
 
   res.json({ jobs: data || [], pendingCompanies: pendingCompanies || 0 });
 });
@@ -76,40 +84,107 @@ tamRouter.post('/companies/:id/enrich', requireSuperAdmin, async (req, res) => {
   res.json(result);
 });
 
-tamRouter.post('/companies/enrich-pending', requireSuperAdmin, async (req, res) => {
-  const limit = Math.min(Math.max(Number(req.body?.limit || 25), 1), 200);
+tamRouter.post('/companies/enrich-pending', requireSuperAdmin, async (req: AuthedRequest, res) => {
+  const clientId = resolveScopedClientId(req, req.body?.clientId as string | undefined);
+  const mode = req.body?.mode as 'pending' | 'failed' | 'both' | undefined;
   const includeFailed = Boolean(req.body?.includeFailed);
+
+  let statuses: string[];
+  if (mode === 'failed') {
+    statuses = ['failed'];
+  } else if (mode === 'both') {
+    statuses = ['pending_enrichment', 'failed'];
+  } else if (mode === 'pending') {
+    statuses = ['pending_enrichment'];
+  } else {
+    statuses = includeFailed ? ['pending_enrichment', 'failed'] : ['pending_enrichment'];
+  }
+
+  const limitParam = req.body?.limit;
+  const isAll = limitParam === 'all';
+  const numericLimit = isAll ? 5000 : Math.min(Math.max(Number(limitParam || 25), 1), 5000);
+  const concurrency = req.body?.concurrency
+    ? Math.min(Math.max(Number(req.body.concurrency), 1), 150)
+    : undefined;
+
   const supabase = getServiceSupabase();
 
-  const statuses = includeFailed ? ['pending_enrichment', 'failed'] : ['pending_enrichment'];
-  const { data: rows } = await supabase
-    .from('master_companies')
-    .select('id')
-    .in('status', statuses)
-    .order('created_at', { ascending: true })
-    .limit(limit);
+  let rows: Array<{ id: string }> = [];
+  if (isAll) {
+    let offset = 0;
+    const PAGE = 1000;
+    while (rows.length < 5000) {
+      let q = clientId
+        ? supabase
+            .from('master_companies')
+            .select('id, client_tams!inner(client_id)')
+            .eq('client_tams.client_id', clientId)
+        : supabase.from('master_companies').select('id');
+      q = q
+        .in('status', statuses)
+        .order('created_at', { ascending: true })
+        .range(offset, offset + PAGE - 1);
+      const { data } = await q;
+      if (!data || data.length === 0) break;
+      rows.push(...data.map((r: any) => ({ id: r.id })));
+      if (data.length < PAGE) break;
+      offset += PAGE;
+    }
+  } else {
+    let q = clientId
+      ? supabase
+          .from('master_companies')
+          .select('id, client_tams!inner(client_id)')
+          .eq('client_tams.client_id', clientId)
+      : supabase.from('master_companies').select('id');
+    q = q.in('status', statuses).order('created_at', { ascending: true }).limit(numericLimit);
+    const { data } = await q;
+    rows = (data || []).map((r: any) => ({ id: r.id }));
+  }
 
-  if (!rows || rows.length === 0) {
-    res.json({ success: true, queued: 0 });
+  if (rows.length === 0) {
+    res.json({ success: true, queued: 0, skippedAlreadyQueued: 0 });
     return;
   }
 
-  await supabase.from('background_jobs').insert(
-    rows.map((r) => ({
+  // Deduplicate against already queued or running company_enrich jobs
+  const { data: activeJobs } = await supabase
+    .from('background_jobs')
+    .select('payload')
+    .eq('job_type', 'company_enrich')
+    .in('status', ['queued', 'running'])
+    .limit(10000);
+
+  const activeCompanyIds = new Set<string>();
+  for (const j of activeJobs || []) {
+    const cid = String((j as any).payload?.companyId || '').trim();
+    if (cid) activeCompanyIds.add(cid);
+  }
+
+  const uniqueCandidateIds = Array.from(new Set(rows.map((r) => r.id)));
+  const toQueueIds = uniqueCandidateIds.filter((id) => !activeCompanyIds.has(id));
+  const skippedAlreadyQueued = uniqueCandidateIds.length - toQueueIds.length;
+
+  if (toQueueIds.length > 0) {
+    const inserts = toQueueIds.map((id) => ({
       job_type: 'company_enrich',
-      payload: { companyId: r.id },
+      client_id: clientId,
+      payload: concurrency ? { companyId: id, concurrency } : { companyId: id },
       status: 'queued',
       priority: 2
-    }))
-  );
+    }));
+    for (let i = 0; i < inserts.length; i += 200) {
+      await supabase.from('background_jobs').insert(inserts.slice(i, i + 200));
+    }
+  }
 
-  res.json({ success: true, queued: rows.length });
+  res.json({ success: true, queued: toQueueIds.length, skippedAlreadyQueued });
 });
 
 tamRouter.patch('/companies/:id/status', requireSuperAdmin, async (req, res) => {
   const companyId = String(req.params.id || '').trim();
   const status = String(req.body?.status || '').trim();
-  if (!['pending_enrichment', 'active_pool', 'blacklisted'].includes(status)) {
+  if (!['pending_enrichment', 'active_pool', 'failed', 'blacklisted'].includes(status)) {
     res.status(400).json({ error: 'Invalid status' });
     return;
   }

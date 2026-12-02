@@ -44,7 +44,7 @@ const serverEnvSchema = z.object({
   HR_SESSION_SECRET: z.string().min(32, 'HR_SESSION_SECRET must be at least 32 characters'),
   HR_OPS_TOKEN: optionalSecret,
   API_PORT: z.string().default('4000'),
-  AUTO_RADAR_WORKER_ENABLED: z.string().default('false'),
+  AUTO_RADAR_WORKER_ENABLED: z.string().default('true'),
   PUBLIC_APP_URL: z.string().url().optional(),
   DATAIMPULSE_PROXY: z
     .string()

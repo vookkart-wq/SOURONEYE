@@ -15,12 +15,16 @@ export interface TamIngestionSummary {
   existingLinked: number;
   newQueued: number;
   skippedInvalid: number;
+  skippedBlacklisted: number;
+  created: number;
+  linked: number;
+  reused: number;
 }
 
 /**
  * Deduplicates incoming TAM accounts against master_companies (by linkedin_url or domain),
- * links existing accounts to client_tams with zero scraping cost, and automatically
- * queues brand-new accounts into background_jobs for server enrichment.
+ * skips blacklisted accounts, links existing accounts to client_tams with zero scraping cost,
+ * and automatically queues brand-new accounts into background_jobs for server enrichment.
  */
 export async function ingestTamCompaniesServer(
   rows: TamCompanyInput[],
@@ -69,6 +73,8 @@ export async function ingestTamCompaniesServer(
 
   let existingLinked = 0;
   let newQueued = 0;
+  let skippedBlacklisted = 0;
+  let linkedCount = 0;
   const CHUNK_SIZE = 500;
 
   for (let i = 0; i < normalizedRows.length; i += CHUNK_SIZE) {
@@ -78,24 +84,37 @@ export async function ingestTamCompaniesServer(
 
     const existingByUrl = new Map<string, string>();
     const existingByDomain = new Map<string, string>();
+    const blacklistedUrls = new Set<string>();
+    const blacklistedDomains = new Set<string>();
 
     const { data: urlMatches } = await supabase
       .from('master_companies')
-      .select('id, linkedin_url, domain')
+      .select('id, linkedin_url, domain, status')
       .in('linkedin_url', urls);
 
     for (const m of urlMatches || []) {
-      existingByUrl.set(m.linkedin_url, m.id);
-      if (m.domain) existingByDomain.set(m.domain.toLowerCase(), m.id);
+      if (m.status === 'blacklisted') {
+        blacklistedUrls.add(m.linkedin_url);
+        if (m.domain) blacklistedDomains.add(m.domain.toLowerCase());
+      } else {
+        existingByUrl.set(m.linkedin_url, m.id);
+        if (m.domain) existingByDomain.set(m.domain.toLowerCase(), m.id);
+      }
     }
 
     if (domains.length > 0) {
       const { data: domMatches } = await supabase
         .from('master_companies')
-        .select('id, domain')
+        .select('id, domain, status')
         .in('domain', domains);
       for (const m of domMatches || []) {
-        if (m.domain) existingByDomain.set(m.domain.toLowerCase(), m.id);
+        if (!m.domain) continue;
+        const domLower = m.domain.toLowerCase();
+        if (m.status === 'blacklisted') {
+          blacklistedDomains.add(domLower);
+        } else {
+          existingByDomain.set(domLower, m.id);
+        }
       }
     }
 
@@ -103,6 +122,15 @@ export async function ingestTamCompaniesServer(
     const newCompanies: typeof normalizedRows = [];
 
     for (const item of chunk) {
+      const isBlacklisted =
+        blacklistedUrls.has(item.linkedin_url) ||
+        (item.domain ? blacklistedDomains.has(item.domain.toLowerCase()) : false);
+
+      if (isBlacklisted) {
+        skippedBlacklisted++;
+        continue;
+      }
+
       const matchedId =
         existingByUrl.get(item.linkedin_url) ||
         (item.domain ? existingByDomain.get(item.domain.toLowerCase()) : undefined);
@@ -124,7 +152,7 @@ export async function ingestTamCompaniesServer(
             status: 'pending_enrichment',
             updated_at: new Date().toISOString()
           })),
-          { onConflict: 'linkedin_url' }
+          { onConflict: 'linkedin_url', ignoreDuplicates: true }
         )
         .select('id');
 
@@ -136,7 +164,7 @@ export async function ingestTamCompaniesServer(
           companyIdsToLink.push(row.id);
         }
 
-        // Enqueue background enrichment jobs automatically in batches of 1
+        // Enqueue background enrichment jobs automatically
         const bgJobs = inserted.map((row) => ({
           job_type: 'company_enrich',
           client_id: clientId,
@@ -156,6 +184,7 @@ export async function ingestTamCompaniesServer(
       await supabase
         .from('client_tams')
         .upsert(links, { onConflict: 'client_id,company_id', ignoreDuplicates: true });
+      linkedCount += uniqueLinkIds.length;
     }
   }
 
@@ -163,6 +192,10 @@ export async function ingestTamCompaniesServer(
     totalSubmitted: rows.length,
     existingLinked,
     newQueued,
-    skippedInvalid
+    skippedInvalid,
+    skippedBlacklisted,
+    created: newQueued,
+    linked: clientId ? linkedCount : existingLinked,
+    reused: existingLinked
   };
 }
