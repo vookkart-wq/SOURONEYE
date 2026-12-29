@@ -70,7 +70,7 @@ radarRouter.post('/scan-company', requireSuperAdmin, async (req, res) => {
   try {
     const targetUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${encodeURIComponent(
       companyId
-    )}&sortBy=DD&start=0`;
+    )}&geoId=92000000&sortBy=DD&start=0`;
     const result = await fetchViaResidentialProxy(targetUrl, { 'User-Agent': CHROME_UA });
     const jobs = parseBatchJobsHtml(result.body);
     res.json({ success: true, count: jobs.length, jobs });

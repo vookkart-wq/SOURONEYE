@@ -7,6 +7,10 @@ export const exportsRouter = Router();
 
 exportsRouter.get('/exports', async (req: AuthedRequest, res) => {
   const clientId = resolveScopedClientId(req, req.query.clientId as string | undefined);
+  if (req.authUser?.role !== 'super_admin' && !clientId) {
+    res.status(403).json({ error: 'Workspace access required' });
+    return;
+  }
   const supabase = getServiceSupabase();
 
   let q = supabase
@@ -27,8 +31,14 @@ exportsRouter.get('/exports', async (req: AuthedRequest, res) => {
 
 exportsRouter.post('/exports', async (req: AuthedRequest, res) => {
   const clientId = resolveScopedClientId(req, req.body?.clientId);
+  if (req.authUser?.role !== 'super_admin' && !clientId) {
+    res.status(403).json({ error: 'Workspace access required' });
+    return;
+  }
   const name = String(req.body?.name || `Jobs Export ${new Date().toISOString().slice(0, 10)}`).trim();
-  const jobIds = Array.isArray(req.body?.jobIds) ? req.body.jobIds.map(String).filter(Boolean) : [];
+  const jobIds: string[] = Array.from(
+    new Set<string>(Array.isArray(req.body?.jobIds) ? req.body.jobIds.map(String).filter(Boolean) : [])
+  );
 
   if (jobIds.length === 0) {
     res.status(400).json({ error: 'Select at least one job to export' });
@@ -36,6 +46,49 @@ exportsRouter.post('/exports', async (req: AuthedRequest, res) => {
   }
 
   const supabase = getServiceSupabase();
+
+  // Verify every requested job belongs to the caller's workspace TAM for non-super_admin users
+  if (req.authUser?.role !== 'super_admin' && clientId) {
+    const allowedJobIds = new Set<string>();
+    const jobCompanyIds = new Map<string, string>();
+    for (let i = 0; i < jobIds.length; i += 500) {
+      const slice = jobIds.slice(i, i + 500);
+      const { data: jobsRows, error: jErr } = await supabase
+        .from('master_jobs')
+        .select('id, company_id')
+        .in('id', slice);
+      if (jErr) {
+        res.status(500).json({ error: jErr.message });
+        return;
+      }
+      for (const j of jobsRows || []) {
+        jobCompanyIds.set(j.id, j.company_id);
+      }
+    }
+    const distinctCompanyIds = Array.from(new Set(jobCompanyIds.values()));
+    const allowedCompanyIds = new Set<string>();
+    for (let i = 0; i < distinctCompanyIds.length; i += 500) {
+      const slice = distinctCompanyIds.slice(i, i + 500);
+      const { data: tamRows, error: tErr } = await supabase
+        .from('client_tams')
+        .select('company_id')
+        .eq('client_id', clientId)
+        .in('company_id', slice);
+      if (tErr) {
+        res.status(500).json({ error: tErr.message });
+        return;
+      }
+      for (const t of tamRows || []) allowedCompanyIds.add(t.company_id);
+    }
+    for (const [jid, cid] of jobCompanyIds.entries()) {
+      if (allowedCompanyIds.has(cid)) allowedJobIds.add(jid);
+    }
+    if (allowedJobIds.size !== jobIds.length) {
+      res.status(403).json({ error: 'Access denied: one or more selected jobs are outside your workspace TAM' });
+      return;
+    }
+  }
+
   const { data: created, error } = await supabase
     .from('client_exports')
     .insert({
@@ -92,10 +145,28 @@ exportsRouter.post('/exports', async (req: AuthedRequest, res) => {
         if (!claimed) return;
 
         await generateJobsExportCsv(created.id, jobIds, clientId);
-        await supabase
-          .from('background_jobs')
-          .update({ status: 'completed', updated_at: new Date().toISOString() })
-          .eq('id', bgJob.id);
+        // Inspect actual export status so failed exports are never falsely marked 'completed'
+        const { data: afterExport } = await supabase
+          .from('client_exports')
+          .select('status, error_message')
+          .eq('id', created.id)
+          .maybeSingle();
+
+        if (afterExport?.status === 'failed') {
+          await supabase
+            .from('background_jobs')
+            .update({
+              status: 'failed',
+              error_message: afterExport.error_message || 'Export failed',
+              updated_at: new Date().toISOString()
+            })
+            .eq('id', bgJob.id);
+        } else {
+          await supabase
+            .from('background_jobs')
+            .update({ status: 'completed', updated_at: new Date().toISOString() })
+            .eq('id', bgJob.id);
+        }
       } catch (err: any) {
         await supabase
           .from('background_jobs')
@@ -128,7 +199,10 @@ exportsRouter.get('/exports/:id/download', async (req: AuthedRequest, res) => {
     return;
   }
 
-  if (req.authUser?.role !== 'super_admin' && row.client_id !== req.authUser?.clientId) {
+  if (
+    req.authUser?.role !== 'super_admin' &&
+    (!req.authUser?.clientId || !row.client_id || row.client_id !== req.authUser.clientId)
+  ) {
     res.status(403).json({ error: 'Forbidden' });
     return;
   }
@@ -158,7 +232,10 @@ exportsRouter.delete('/exports/:id', async (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Export not found' });
     return;
   }
-  if (req.authUser?.role !== 'super_admin' && row.client_id !== req.authUser?.clientId) {
+  if (
+    req.authUser?.role !== 'super_admin' &&
+    (!req.authUser?.clientId || !row.client_id || row.client_id !== req.authUser.clientId)
+  ) {
     res.status(403).json({ error: 'Forbidden' });
     return;
   }

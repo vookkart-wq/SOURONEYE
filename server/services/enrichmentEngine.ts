@@ -26,8 +26,9 @@ async function fetchWithProxyRetry(
       if (res.status === 404) return res;
       if (res.status >= 200 && res.status < 400) {
         const body = res.body || '';
-        const isTinyStub = options.retryEmptyStub && body.trim().length < 200 && !body.includes('base-search-card');
-        if (!isTinyStub) return res;
+        const isChallenge = /authwall|uas\/login|checkpoint\/challenge|captcha-internal|verify you are a human|session_redirect/i.test(body);
+        const isTinyStub = options.retryEmptyStub && !body.includes('base-search-card') && isChallenge;
+        if (!isChallenge && !isTinyStub) return res;
       }
     } catch {
       // Transient proxy/socket blip -> retry on fresh rotating IP
@@ -355,7 +356,7 @@ export async function enrichCompanyServer(
 
       const { data: insertedJobs } = await supabase
         .from('master_jobs')
-        .upsert(rows, { onConflict: 'linkedin_job_id' })
+        .upsert(rows, { onConflict: 'linkedin_job_id', ignoreDuplicates: true })
         .select('id, linkedin_job_id, title, company_name, location, description, jev_classified_at');
 
       // Hydrate & AI-classify ALL newly discovered jobs immediately (matching V1)

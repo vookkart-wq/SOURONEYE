@@ -21,6 +21,7 @@ import { fetchCompanyPeople, hydrateJobOnServer } from '@/services/dataService';
 import { rankHiringTeam } from '@/services/aiService';
 import { supabase } from '@/lib/supabase';
 import { formatRelativeTime } from '@shared/dateUtils';
+import { inferSeniorityFromTitle } from '@shared/jobHtmlParser';
 import { CompanyLogo } from './CompanyLogo';
 
 interface JobDetailsDrawerProps {
@@ -28,42 +29,6 @@ interface JobDetailsDrawerProps {
   onClose: () => void;
   onOpenHiringTeam: (job: MasterJob) => void;
   onJobUpdated?: (job: MasterJob) => void;
-}
-
-function inferSeniorityFromTitle(title: string): string | undefined {
-  if (!title) return undefined;
-  const t = title.toLowerCase();
-  if (t.includes('intern') || t.includes('co-op') || t.includes('trainee') || t.includes('fellow')) {
-    return 'Internship';
-  }
-  if (t.includes('director') || t.includes('head of') || t.includes('head,')) {
-    return 'Director';
-  }
-  if (
-    t.includes('vp') ||
-    t.includes('vice president') ||
-    t.includes('chief') ||
-    t.includes('c-level') ||
-    t.includes('cto') ||
-    t.includes('ceo') ||
-    t.includes('cfo') ||
-    t.includes('president')
-  ) {
-    return 'Executive';
-  }
-  if (
-    t.includes('senior') ||
-    t.includes('sr.') ||
-    t.includes('sr ') ||
-    t.includes('lead') ||
-    t.includes('staff') ||
-    t.includes('principal') ||
-    t.includes('architect') ||
-    t.includes('manager')
-  ) {
-    return 'Mid-Senior level';
-  }
-  return undefined;
 }
 
 function formatDescriptionText(text: string): string {

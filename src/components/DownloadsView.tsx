@@ -49,17 +49,22 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   const [confirmDeleteItem, setConfirmDeleteItem] = useState<any | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const load = useCallback(() => {
-    setLoading(true);
-    fetchExportsList(selectedClientId)
-      .then((res) => setExportsList(res.exports || []))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [selectedClientId]);
+  const load = useCallback(
+    (silent = false) => {
+      if (!silent) setLoading(true);
+      fetchExportsList(selectedClientId)
+        .then((res) => setExportsList(res.exports || []))
+        .catch(() => {})
+        .finally(() => {
+          if (!silent) setLoading(false);
+        });
+    },
+    [selectedClientId]
+  );
 
   useEffect(() => {
-    load();
-    const id = setInterval(load, 5000);
+    load(false);
+    const id = setInterval(() => load(true), 5000);
     return () => clearInterval(id);
   }, [load, refreshTrigger]);
 
@@ -174,7 +179,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
 
             <button
               type="button"
-              onClick={load}
+              onClick={() => load(false)}
               className="px-3 py-1.5 rounded-xl btn-amber-soft text-xs flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />

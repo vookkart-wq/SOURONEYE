@@ -1,6 +1,6 @@
 import { Router, type Response } from 'express';
 import { getServiceSupabase } from '../db.ts';
-import type { AuthedRequest } from '../auth.ts';
+import { requireSuperAdmin, type AuthedRequest } from '../auth.ts';
 import { fetchViaResidentialProxy, nextBotUserAgent, CHROME_UA, isAllowedProxyHost } from '../services/residentialProxy.ts';
 import { hydrateAndClassifyJobOnServer } from '../services/enrichmentEngine.ts';
 import { classifyJobByIdOnServer } from '../services/openaiDecisions.ts';
@@ -137,7 +137,19 @@ jobsRouter.post('/jobs/:id/target-contacts', async (req: AuthedRequest, res) => 
     ai_target_contacts: aiTargetContacts
   };
   if (classification && typeof classification === 'object') {
-    updatePayload.jev_classified_at = new Date().toISOString();
+    const hasFields = Boolean(
+      classification.department ||
+        classification.seniority_level ||
+        classification.workplace_type ||
+        classification.employment_type ||
+        classification.country_region ||
+        classification.job_function ||
+        classification.industries ||
+        classification.min_years_experience !== undefined
+    );
+    if (hasFields && job.description && job.description.trim().length > 0) {
+      updatePayload.jev_classified_at = new Date().toISOString();
+    }
     if (classification.department) updatePayload.department = classification.department;
     if (classification.seniority_level) updatePayload.seniority_level = classification.seniority_level;
     if (classification.workplace_type) updatePayload.workplace_type = classification.workplace_type;
@@ -158,7 +170,7 @@ jobsRouter.post('/jobs/:id/target-contacts', async (req: AuthedRequest, res) => 
   res.json({ success: true, cached: false, ai_target_contacts: aiTargetContacts });
 });
 
-jobsRouter.get('/linkedin-cache', async (req, res) => {
+jobsRouter.get('/linkedin-cache', requireSuperAdmin, async (req, res) => {
   const targetUrl = String(req.query.url || '').trim();
   if (!targetUrl) {
     res.status(400).json({ error: 'Missing url parameter' });
@@ -180,7 +192,7 @@ jobsRouter.get('/linkedin-cache', async (req, res) => {
   }
 });
 
-jobsRouter.get('/search-fallback', async (req, res) => {
+jobsRouter.get('/search-fallback', requireSuperAdmin, async (req, res) => {
   const query = String(req.query.q || '').trim();
   if (!query) {
     res.status(400).json({ error: 'Missing q parameter' });

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Building2 } from 'lucide-react';
 
 interface CompanyLogoProps {
@@ -9,20 +9,31 @@ interface CompanyLogoProps {
 }
 
 export const CompanyLogo: React.FC<CompanyLogoProps> = ({ logoUrl, domain, name, size = 'md' }) => {
-  const [failed, setFailed] = useState(false);
+  const [stage, setStage] = useState<'primary' | 'favicon' | 'fallback'>('primary');
+
+  useEffect(() => {
+    setStage(logoUrl ? 'primary' : domain ? 'favicon' : 'fallback');
+  }, [logoUrl, domain]);
 
   const sizeClass =
     size === 'sm' ? 'w-7 h-7 text-xs' : size === 'lg' ? 'w-12 h-12 text-base' : 'w-9 h-9 text-xs';
 
   const fallbackLogo = domain ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64` : '';
-  const src = (!failed && logoUrl) || fallbackLogo;
+  const src = stage === 'primary' ? logoUrl : stage === 'favicon' ? fallbackLogo : '';
 
-  if (src && !failed) {
+  if (src) {
     return (
       <img
         src={src}
         alt={name || 'Company'}
-        onError={() => setFailed(true)}
+        referrerPolicy="no-referrer"
+        onError={() => {
+          if (stage === 'primary' && fallbackLogo) {
+            setStage('favicon');
+          } else {
+            setStage('fallback');
+          }
+        }}
         className={`${sizeClass} rounded-lg object-contain bg-white border border-amber-200/70 p-0.5 shrink-0`}
       />
     );

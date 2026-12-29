@@ -312,7 +312,12 @@ export async function scanCompanyRosterServer(
   if (domain) {
     loPeople = await fetchLeadOceanSearch(apiKey, { domain: [domain] }, maxContacts);
   }
-  if (loPeople.length === 0 && comp.linkedin_url && !comp.linkedin_url.includes('unknown-')) {
+  if (
+    loPeople.length === 0 &&
+    comp.linkedin_url &&
+    !comp.linkedin_url.includes('unknown-') &&
+    !comp.linkedin_url.includes('pending-')
+  ) {
     const cleanLi = comp.linkedin_url.replace(/\/+$/, '');
     loPeople = await fetchLeadOceanSearch(apiKey, { companyLinkedin: [cleanLi] }, maxContacts);
   }

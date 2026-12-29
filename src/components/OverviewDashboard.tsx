@@ -73,8 +73,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   } | null>(null);
   const [loadingMonitoredPeople, setLoadingMonitoredPeople] = useState(false);
   const [isEditScopeModalOpen, setIsEditScopeModalOpen] = useState(false);
-  const [editPeopleVal, setEditPeopleVal] = useState(1238424);
-  const [editCompanyVal, setEditCompanyVal] = useState(1333);
+  const [editPeopleVal, setEditPeopleVal] = useState(0);
+  const [editCompanyVal, setEditCompanyVal] = useState(0);
   const [savingScope, setSavingScope] = useState(false);
 
   const loadData = useCallback(() => {
@@ -183,9 +183,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     : metrics?.totalMasterCompanies ?? 0;
   const activePercent = totalTarget > 0 ? Math.round((activeCount / totalTarget) * 100) : 0;
 
-  const displayedPeopleCount = monitoredPeople?.count && monitoredPeople.count > 0 ? monitoredPeople.count : 1238424;
-  const displayedScopeCompanies =
-    monitoredPeople?.companyCount && monitoredPeople.companyCount > 0 ? monitoredPeople.companyCount : 1333;
+  const displayedPeopleCount = monitoredPeople?.count ?? 0;
+  const displayedScopeCompanies = monitoredPeople?.companyCount ?? 0;
 
   return (
     <div className="space-y-6 pb-8">

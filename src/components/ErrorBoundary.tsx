@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, Check, Copy, RefreshCw, Trash2 } from 'lucide-react';
+import { copyToClipboard } from '@/lib/clipboard';
 
 interface Props {
   children: ReactNode;
@@ -53,7 +54,7 @@ export class ErrorBoundary extends Component<Props, State> {
     window.location.reload();
   };
 
-  private handleCopyError = () => {
+  private handleCopyError = async () => {
     const errorText = `Souron Eye Runtime Error:
 ${this.state.error?.toString() || 'Unknown Error'}
 
@@ -63,11 +64,11 @@ ${this.state.error?.stack || 'No stack'}
 Component Stack:
 ${this.state.errorInfo?.componentStack || 'No component stack'}`;
 
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(errorText).catch(() => {});
+    const ok = await copyToClipboard(errorText);
+    if (ok) {
+      this.setState({ copied: true });
+      setTimeout(() => this.setState({ copied: false }), 2000);
     }
-    this.setState({ copied: true });
-    setTimeout(() => this.setState({ copied: false }), 2000);
   };
 
   public render() {

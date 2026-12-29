@@ -161,14 +161,58 @@ export async function saveScheduleConfig(patch: Partial<DailyRadarSchedule>): Pr
   return next;
 }
 
-async function scanBatchIds(numericIds: string[], maxPages = 5): Promise<{ jobs: ParsedSearchJob[]; hitCap: boolean }> {
+export function computeLookbackWindowSec(lastRunAt?: string | null, intervalHours = 24): number {
+  const intervalSec = Math.max(1, intervalHours) * 3600;
+  let elapsedSec = intervalSec;
+  if (lastRunAt) {
+    const parsed = Date.parse(lastRunAt);
+    if (!Number.isNaN(parsed)) {
+      elapsedSec = Math.max(elapsedSec, Math.floor((Date.now() - parsed) / 1000) + 3600);
+    }
+  }
+  if (elapsedSec <= 24 * 3600) return 86400;
+  if (elapsedSec <= 48 * 3600) return 172800;
+  if (elapsedSec <= 7 * 24 * 3600) return 604800;
+  return 2592000;
+}
+
+function isAuthwallOrChallengeHtml(html: string): boolean {
+  if (!html) return false;
+  return (
+    /authwall|uas\/login|checkpoint\/challenge|captcha-internal|verify you are a human|session_redirect/i.test(html)
+  );
+}
+
+function normalizeCompanyNameForMatch(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\b(incorporated|inc|llc|ltd|limited|corp|corporation|co|company|plc|gmbh|ag|sa|bv|pty)\b\.?/gi, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function extractLinkedInVanitySlug(url?: string | null): string | null {
+  if (!url) return null;
+  const m = url.match(/\/company\/([^/?#]+)/i);
+  if (!m) return null;
+  const slug = decodeURIComponent(m[1]).toLowerCase().trim();
+  if (!slug || /^\d+$/.test(slug) || slug.startsWith('pending-') || slug.startsWith('unknown-')) return null;
+  return slug;
+}
+
+async function scanBatchIds(
+  numericIds: string[],
+  maxPages = 5,
+  lookbackSec = 86400
+): Promise<{ jobs: ParsedSearchJob[]; hitCap: boolean; hadError: boolean }> {
   const pageSize = 10;
   const jobs: ParsedSearchJob[] = [];
   const seen = new Set<string>();
   let hitCap = false;
+  let hadError = false;
 
   for (let p = 0; p < maxPages; p++) {
-    const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericIds.join(',')}&geoId=92000000&f_TPR=r86400&sortBy=DD&start=${p * pageSize}`;
+    const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericIds.join(',')}&geoId=92000000&f_TPR=r${lookbackSec}&sortBy=DD&start=${p * pageSize}`;
     let res = { status: 0, body: '' };
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
@@ -176,7 +220,8 @@ async function scanBatchIds(numericIds: string[], maxPages = 5): Promise<{ jobs:
           retries: 1
         });
         res = fetched;
-        if (fetched.status === 200 && (fetched.body.includes('base-search-card') || fetched.body.trim().length > 400)) {
+        const isChallenge = isAuthwallOrChallengeHtml(fetched.body);
+        if (fetched.status === 200 && !isChallenge) {
           break;
         }
       } catch {
@@ -184,7 +229,11 @@ async function scanBatchIds(numericIds: string[], maxPages = 5): Promise<{ jobs:
       }
       if (attempt < 3) await new Promise((r) => setTimeout(r, 700 * attempt));
     }
-    if (res.status !== 200 || !res.body) break;
+    if (res.status !== 200 || isAuthwallOrChallengeHtml(res.body)) {
+      hadError = true;
+      break;
+    }
+    if (!res.body) break;
     const pageJobs = parseBatchJobsHtml(res.body);
     if (pageJobs.length === 0) break;
     for (const j of pageJobs) {
@@ -197,7 +246,32 @@ async function scanBatchIds(numericIds: string[], maxPages = 5): Promise<{ jobs:
     if (p === maxPages - 1) hitCap = true;
   }
 
-  return { jobs, hitCap };
+  return { jobs, hitCap, hadError };
+}
+
+async function scanBatchAdaptive(
+  numericIds: string[],
+  lookbackSec: number,
+  depth = 0
+): Promise<{ jobs: ParsedSearchJob[]; hadError: boolean }> {
+  const res = await scanBatchIds(numericIds, 5, lookbackSec);
+  const merged = new Map<string, ParsedSearchJob>();
+  for (const j of res.jobs) merged.set(j.jobId, j);
+  let hadError = res.hadError;
+
+  if (res.hitCap && numericIds.length > 2 && depth < 2) {
+    const chunkSize = depth === 0 ? 10 : 2;
+    for (let s = 0; s < numericIds.length; s += chunkSize) {
+      const subIds = numericIds.slice(s, s + chunkSize);
+      const subRes = await scanBatchAdaptive(subIds, lookbackSec, depth + 1);
+      if (subRes.hadError) hadError = true;
+      for (const sj of subRes.jobs) {
+        if (!merged.has(sj.jobId)) merged.set(sj.jobId, sj);
+      }
+    }
+  }
+
+  return { jobs: Array.from(merged.values()), hadError };
 }
 
 /**
@@ -257,6 +331,8 @@ export async function executeDailyRadarScan(
 
   _isSweepRunning = true;
   const startTime = Date.now();
+  const prevSchedule = await getScheduleConfig();
+  const lookbackSec = computeLookbackWindowSec(prevSchedule.lastRunAt, prevSchedule.intervalHours);
   await saveScheduleConfig({ status: 'running' });
 
   const DB_PAGE_SIZE = 2500;
@@ -298,7 +374,7 @@ export async function executeDailyRadarScan(
 
       let query = supabase
         .from('master_companies')
-        .select('id, name, domain, linkedin_company_id')
+        .select('id, name, domain, linkedin_url, linkedin_company_id')
         .eq('status', 'active_pool')
         .not('linkedin_company_id', 'is', null)
         .order('id', { ascending: true })
@@ -326,35 +402,24 @@ export async function executeDailyRadarScan(
           if (!batch) break;
 
           const idToCompany = new Map<string, (typeof batch)[number]>();
+          const slugToCompany = new Map<string, (typeof batch)[number]>();
           const nameToCompany = new Map<string, (typeof batch)[number]>();
+          const normNameToCompany = new Map<string, (typeof batch)[number]>();
           for (const c of batch) {
             if (c.linkedin_company_id) idToCompany.set(c.linkedin_company_id, c);
-            if (c.name) nameToCompany.set(c.name.toLowerCase().trim(), c);
+            const slug = extractLinkedInVanitySlug((c as any).linkedin_url);
+            if (slug) slugToCompany.set(slug, c);
+            if (c.name) {
+              nameToCompany.set(c.name.toLowerCase().trim(), c);
+              const norm = normalizeCompanyNameForMatch(c.name);
+              if (norm) normNameToCompany.set(norm, c);
+            }
           }
 
           try {
             const numericIds = batch.map((c) => c.linkedin_company_id as string);
-            let collected: ParsedSearchJob[] = [];
-
-            const firstPass = await scanBatchIds(numericIds, 5);
-            collected = firstPass.jobs;
-
-            // Adaptive splitting: if 50 companies hit the 50-job ceiling, split into 10-ID sub-batches
-            if (firstPass.hitCap && numericIds.length > 10) {
-              const splitJobs: ParsedSearchJob[] = [];
-              const seenSplit = new Set<string>();
-              for (let s = 0; s < numericIds.length; s += 10) {
-                const subIds = numericIds.slice(s, s + 10);
-                const subRes = await scanBatchIds(subIds, 5);
-                for (const sj of subRes.jobs) {
-                  if (!seenSplit.has(sj.jobId)) {
-                    seenSplit.add(sj.jobId);
-                    splitJobs.push(sj);
-                  }
-                }
-              }
-              if (splitJobs.length > collected.length) collected = splitJobs;
-            }
+            const { jobs: collected, hadError } = await scanBatchAdaptive(numericIds, lookbackSec, 0);
+            if (hadError) errorsCount++;
 
             if (collected.length > 0) {
               const insertRows: any[] = [];
@@ -363,9 +428,17 @@ export async function executeDailyRadarScan(
                 if (job.companyUrl) {
                   const m = job.companyUrl.match(/\/company\/(\d+)/i);
                   if (m && idToCompany.has(m[1])) matched = idToCompany.get(m[1]);
+                  if (!matched) {
+                    const slug = extractLinkedInVanitySlug(job.companyUrl);
+                    if (slug && slugToCompany.has(slug)) matched = slugToCompany.get(slug);
+                  }
                 }
                 if (!matched && job.companyName) {
                   matched = nameToCompany.get(job.companyName.toLowerCase().trim());
+                  if (!matched) {
+                    const norm = normalizeCompanyNameForMatch(job.companyName);
+                    if (norm && normNameToCompany.has(norm)) matched = normNameToCompany.get(norm);
+                  }
                 }
                 if (!matched && batch.length === 1) matched = batch[0];
                 if (!matched) continue;
@@ -376,7 +449,7 @@ export async function executeDailyRadarScan(
                   title: job.title,
                   company_name: matched.name,
                   location: job.location || 'Remote / Global',
-                  posted_date: calculateAccuratePostedDate(job.postedDate, job.postedDateRelative, true),
+                  posted_date: calculateAccuratePostedDate(job.postedDate, job.postedDateRelative, lookbackSec <= 86400),
                   posted_date_relative: job.postedDateRelative || 'today',
                   job_url: job.jobUrl,
                   status: 'ACTIVE'
@@ -398,7 +471,7 @@ export async function executeDailyRadarScan(
                 if (trulyNew.length > 0) {
                   const { data: inserted } = await supabase
                     .from('master_jobs')
-                    .upsert(trulyNew, { onConflict: 'linkedin_job_id' })
+                    .upsert(trulyNew, { onConflict: 'linkedin_job_id', ignoreDuplicates: true })
                     .select('id, company_id, linkedin_job_id, title, company_name, location');
 
                   if (inserted && inserted.length > 0) {

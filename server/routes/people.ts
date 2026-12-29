@@ -1,7 +1,14 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { getServiceSupabase } from '../db.ts';
 import { getServerEnv } from '../env.ts';
-import { resolveScopedClientId, type AuthedRequest } from '../auth.ts';
+import {
+  resolveScopedClientId,
+  requireSuperAdmin,
+  assertTenantCompanyAccess,
+  assertTenantPersonAccess,
+  type AuthedRequest
+} from '../auth.ts';
 import { scanCompanyRosterServer, enrichSinglePersonLeadOcean, unlockPersonMobileLeadOcean } from '../services/leadOcean.ts';
 import { verifyPersonEmailOnServer } from '../services/emailVerifier.ts';
 import { fetchViaResidentialProxy, nextBotUserAgent } from '../services/residentialProxy.ts';
@@ -15,15 +22,30 @@ import type {
 
 export const peopleRouter = Router();
 
+const IngestionSettingsBodySchema = z
+  .object({
+    maxContactsPerCompany: z.number().int().min(1).max(1000).optional(),
+    filterMode: z.enum(['exclude', 'include', 'none']).optional(),
+    excludedSeniorities: z.array(z.string()).optional(),
+    includedSeniorities: z.array(z.string()).optional(),
+    excludeSeniorities: z.array(z.string()).optional(),
+    includeSeniorities: z.array(z.string()).optional()
+  })
+  .optional();
+
 peopleRouter.post('/people/roster', async (req: AuthedRequest, res) => {
   const companyId = String(req.body?.companyId || '').trim();
-  if (!companyId) {
-    res.status(400).json({ error: 'companyId is required' });
+  if (!(await assertTenantCompanyAccess(req, res, companyId))) return;
+
+  const parsedSettings = IngestionSettingsBodySchema.safeParse(req.body?.ingestionSettings);
+  if (!parsedSettings.success) {
+    res.status(400).json({ error: parsedSettings.error.issues[0]?.message || 'Invalid ingestionSettings' });
     return;
   }
+
   const clientId = resolveScopedClientId(req, req.body?.clientId);
   const forceRefresh = req.authUser?.role === 'super_admin' && Boolean(req.body?.forceRefresh);
-  const ingestionSettings = req.body?.ingestionSettings as IngestionSettings | undefined;
+  const ingestionSettings = parsedSettings.data as IngestionSettings | undefined;
   const result = await scanCompanyRosterServer(companyId, {
     clientId,
     forceRefresh,
@@ -34,8 +56,11 @@ peopleRouter.post('/people/roster', async (req: AuthedRequest, res) => {
 
 peopleRouter.post('/people/:id/enrich', async (req: AuthedRequest, res) => {
   const personId = String(req.params.id || '').trim();
+  const person = await assertTenantPersonAccess(req, res, personId);
+  if (!person) return;
+
   const clientId = resolveScopedClientId(req, req.body?.clientId);
-  const forceRefresh = Boolean(req.body?.forceRefresh);
+  const forceRefresh = req.authUser?.role === 'super_admin' && Boolean(req.body?.forceRefresh);
   const result = await enrichSinglePersonLeadOcean(personId, clientId, { forceRefresh });
   if (!result.success) {
     res.status(400).json(result);
@@ -46,10 +71,13 @@ peopleRouter.post('/people/:id/enrich', async (req: AuthedRequest, res) => {
 
 peopleRouter.post('/people/:id/verify-email', async (req: AuthedRequest, res) => {
   const personId = String(req.params.id || '').trim();
+  const person = await assertTenantPersonAccess(req, res, personId);
+  if (!person) return;
+
   const clientId = resolveScopedClientId(req, req.body?.clientId);
   const allowSafeCatchAll = Boolean(req.body?.allowSafeCatchAll);
   const unlockToPipeline = Boolean(req.body?.unlockToPipeline);
-  const forceRetry = Boolean(req.body?.forceRetry);
+  const forceRetry = req.authUser?.role === 'super_admin' && Boolean(req.body?.forceRetry);
 
   const result = await verifyPersonEmailOnServer(personId, clientId, {
     allowSafeCatchAll,
@@ -61,6 +89,9 @@ peopleRouter.post('/people/:id/verify-email', async (req: AuthedRequest, res) =>
 
 peopleRouter.post('/people/:id/unlock-mobile', async (req: AuthedRequest, res) => {
   const personId = String(req.params.id || '').trim();
+  const person = await assertTenantPersonAccess(req, res, personId);
+  if (!person) return;
+
   const clientId = resolveScopedClientId(req, req.body?.clientId);
   const result = await unlockPersonMobileLeadOcean(personId, clientId);
   res.json(result);
@@ -68,9 +99,12 @@ peopleRouter.post('/people/:id/unlock-mobile', async (req: AuthedRequest, res) =
 
 peopleRouter.post('/people/:id/unlock', async (req: AuthedRequest, res) => {
   const personId = String(req.params.id || '').trim();
+  const person = await assertTenantPersonAccess(req, res, personId);
+  if (!person) return;
+
   const clientId = resolveScopedClientId(req, req.body?.clientId);
   if (!clientId) {
-    res.status(400).json({ error: 'Select a client workspace to unlock contacts into Pipeline.' });
+    res.status(400).json({ error: 'Select a client workspace to unlock contacts.' });
     return;
   }
   const source = String(req.body?.source || 'manual_unlock');
@@ -100,14 +134,23 @@ peopleRouter.post('/people/:id/unlock', async (req: AuthedRequest, res) => {
   res.json({ success: true, record: data });
 });
 
-peopleRouter.all('/people/linkedin-posts', async (req, res) => {
+peopleRouter.all('/people/linkedin-posts', async (req: AuthedRequest, res) => {
   try {
     const targetInput = req.method === 'GET' ? req.query.url : req.body?.url;
     const personId = String(req.method === 'GET' ? req.query.personId || '' : req.body?.personId || '').trim();
     const forceRefresh =
-      req.method === 'GET'
+      req.authUser?.role === 'super_admin' &&
+      (req.method === 'GET'
         ? req.query.refresh === 'true' || req.query.forceRefresh === 'true'
-        : Boolean(req.body?.refresh || req.body?.forceRefresh);
+        : Boolean(req.body?.refresh || req.body?.forceRefresh));
+
+    if (personId) {
+      const authorized = await assertTenantPersonAccess(req, res, personId);
+      if (!authorized) return;
+    } else if (req.authUser?.role !== 'super_admin') {
+      res.status(403).json({ error: 'personId is required for workspace-scoped requests' });
+      return;
+    }
 
     const supabase = getServiceSupabase();
     let targetUrl = String(targetInput || '').trim();
@@ -176,6 +219,11 @@ peopleRouter.get('/credit-ledger', async (req: AuthedRequest, res) => {
     const rawClientParam = String(req.query.clientId || '').trim();
     const requestedClientId = rawClientParam && rawClientParam !== 'all' ? rawClientParam : undefined;
     const scopedClientId = resolveScopedClientId(req, requestedClientId);
+
+    if (req.authUser?.role !== 'super_admin' && !scopedClientId) {
+      res.status(403).json({ error: 'Workspace access required' });
+      return;
+    }
 
     const providerParam = String(req.query.provider || '').trim().toLowerCase();
     const providerFilter = providerParam && providerParam !== 'all' ? providerParam : null;
@@ -345,7 +393,7 @@ peopleRouter.get('/credit-ledger', async (req: AuthedRequest, res) => {
   }
 });
 
-peopleRouter.get('/credit-ledger/balances', async (_req, res) => {
+peopleRouter.get('/credit-ledger/balances', requireSuperAdmin, async (_req, res) => {
   const env = getServerEnv();
   const out: Record<string, any> = {
     leadocean: { ok: false, remainingCredits: null },

@@ -387,8 +387,13 @@ export default function App() {
   const handleToggleViewMode = (mode: 'admin' | 'client') => {
     if (currentUser?.role !== 'super_admin') return;
     setViewMode(mode);
-    if (mode === 'client' && (activeTab === 'people' || activeTab === 'ledger')) {
-      setActiveTab('dashboard');
+    if (mode === 'client') {
+      if (!selectedClientId && clients.length > 0) {
+        setSelectedClientId(clients[0].id);
+      }
+      if (activeTab === 'people' || activeTab === 'ledger') {
+        setActiveTab('dashboard');
+      }
     }
   };
 
@@ -540,8 +545,19 @@ export default function App() {
         onLogout={async () => {
           await logoutSession();
           setCurrentUser(null);
+          setSelectedClientId(null);
+          setViewMode('admin');
+          setSelectedJobIds(new Set());
+          setDrawerJob(null);
+          setHiringTeamJob(null);
+          setDossierState(null);
+          setLastEnrichedPerson(null);
+          setActiveTab('dashboard');
           setShowPublicHome(false);
           setAuthView('home');
+          try {
+            window.history.replaceState({}, '', '/');
+          } catch {}
         }}
       />
 
@@ -677,7 +693,7 @@ export default function App() {
                 setJobPage(1);
               }}
               selectedClientId={selectedClientId}
-              isSuperAdmin={isSuperAdmin}
+              isSuperAdmin={isSuperAdmin && effectiveViewMode === 'admin'}
               selectedIds={selectedJobIds}
               onSelectionChange={setSelectedJobIds}
               onOpenJobDetails={(j) => setDrawerJob(j)}
@@ -716,7 +732,7 @@ export default function App() {
             {activeTab === 'companies' && (
               <CompanyPoolTable
                 selectedClientId={selectedClientId}
-                isSuperAdmin={isSuperAdmin}
+                isSuperAdmin={isSuperAdmin && effectiveViewMode === 'admin'}
                 refreshTrigger={refreshTrigger}
                 onRefreshMetrics={loadMetricsAndCounts}
                 onOpenCompanyRoster={(comp) =>
@@ -795,6 +811,7 @@ export default function App() {
         job={hiringTeamJob}
         initialTab={hiringTeamInitialTab}
         selectedClientId={selectedClientId}
+        viewMode={effectiveViewMode}
         lastEnrichedPerson={lastEnrichedPerson}
         onClose={() => setHiringTeamJob(null)}
         onOpenDossier={(person, job) => setDossierState({ person, job })}

@@ -3,7 +3,7 @@ import { Router, type NextFunction, type Response } from 'express';
 import { z } from 'zod';
 import { getServerEnv } from '../env.ts';
 import { getServiceSupabase } from '../db.ts';
-import { requireSuperAdmin, type AuthedRequest } from '../auth.ts';
+import { requireSuperAdmin, invalidateUserAuthCache, type AuthedRequest } from '../auth.ts';
 
 export const teamRouter = Router();
 
@@ -223,6 +223,7 @@ teamRouter.post('/team/reissue', requireTeamManager, async (req: AuthedRequest, 
   }
 
   await supabase.from('client_users').update({ status: 'invited' }).eq('id', row.id);
+  invalidateUserAuthCache(row.id);
   res.json({ success: true, inviteUrl });
 });
 
@@ -256,6 +257,7 @@ teamRouter.delete('/team/member/:id', requireTeamManager, async (req: AuthedRequ
   }
 
   await supabase.from('client_users').delete().eq('id', memberId);
+  invalidateUserAuthCache(memberId);
   if (row.auth_user_id) {
     await supabase.auth.admin.deleteUser(row.auth_user_id).catch(() => {});
   }
@@ -298,7 +300,10 @@ const ClientUpdateSchema = z
 
 teamRouter.get('/clients', async (req: AuthedRequest, res) => {
   const supabase = getServiceSupabase();
-  let query = supabase.from('clients').select('*').order('name', { ascending: true });
+  let query = supabase
+    .from('clients')
+    .select('id, name, slug, ai_provider, ai_model, ai_settings, monitored_people_count, monitored_companies_count, monitored_people_last_synced_at, created_at')
+    .order('name', { ascending: true });
 
   if (req.authUser?.role !== 'super_admin') {
     if (!req.authUser?.clientId) {

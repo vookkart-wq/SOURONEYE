@@ -308,12 +308,23 @@ export async function fetchAllMatchingJobIds(params: {
     ? 'id, master_companies!inner(client_tams!inner(client_id))'
     : 'id';
 
-  let q = supabase.from('master_jobs').select(selectCols).eq('status', 'ACTIVE');
-  if (clientId) q = q.eq('master_companies.client_tams.client_id', clientId);
-  q = applyJobFilters(q, bucket, search, filters).order('posted_date', { ascending: false }).limit(2000);
+  const ids: string[] = [];
+  const PAGE = 1000;
+  let offset = 0;
+  while (ids.length < 10_000) {
+    let q = supabase.from('master_jobs').select(selectCols).eq('status', 'ACTIVE');
+    if (clientId) q = q.eq('master_companies.client_tams.client_id', clientId);
+    q = applyJobFilters(q, bucket, search, filters)
+      .order('posted_date', { ascending: false })
+      .range(offset, offset + PAGE - 1);
 
-  const { data } = await q;
-  return (data || []).map((r: any) => r.id);
+    const { data, error } = await q;
+    if (error || !data || data.length === 0) break;
+    ids.push(...data.map((r: any) => r.id));
+    if (data.length < PAGE) break;
+    offset += PAGE;
+  }
+  return ids;
 }
 
 export async function hydrateJobOnServer(jobId: string): Promise<MasterJob | null> {

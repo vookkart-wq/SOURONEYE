@@ -915,7 +915,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onLoginClick, onOpenCo
             <a href="#how">How it works</a>
             <a href="#platform">Platform</a>
             <a href="#offer">Pricing</a>
-            <a href="mailto:hello@sauroneye.com">hello@sauroneye.com</a>
+            <a href="mailto:hello@souroneye.io">hello@souroneye.io</a>
           </nav>
         </div>
       </footer>

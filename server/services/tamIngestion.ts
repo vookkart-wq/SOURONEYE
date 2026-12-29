@@ -76,11 +76,21 @@ export async function ingestTamCompaniesServer(
   let skippedBlacklisted = 0;
   let linkedCount = 0;
   const CHUNK_SIZE = 500;
+  const seenDomainsAcrossUpload = new Set<string>();
+  const dedupedRows = normalizedRows.filter((item) => {
+    if (!item.domain) return true;
+    const dl = item.domain.toLowerCase();
+    if (seenDomainsAcrossUpload.has(dl)) return false;
+    seenDomainsAcrossUpload.add(dl);
+    return true;
+  });
 
-  for (let i = 0; i < normalizedRows.length; i += CHUNK_SIZE) {
-    const chunk = normalizedRows.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < dedupedRows.length; i += CHUNK_SIZE) {
+    const chunk = dedupedRows.slice(i, i + CHUNK_SIZE);
     const urls = chunk.map((c) => c.linkedin_url);
-    const domains = chunk.map((c) => c.domain).filter((d): d is string => Boolean(d));
+    const domains = chunk
+      .map((c) => (c.domain ? c.domain.toLowerCase() : null))
+      .filter((d): d is string => Boolean(d));
 
     const existingByUrl = new Map<string, string>();
     const existingByDomain = new Map<string, string>();
@@ -158,6 +168,7 @@ export async function ingestTamCompaniesServer(
 
       if (insErr) {
         console.error('[TamIngestion] Insert error:', insErr.message);
+        throw new Error(`TAM company insert failed: ${insErr.message}`);
       } else if (inserted && inserted.length > 0) {
         newQueued += inserted.length;
         for (const row of inserted) {

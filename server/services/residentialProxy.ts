@@ -143,6 +143,10 @@ export async function fetchViaResidentialProxy(
   const proxyUrl = overrideProxyUrl || getServerEnv().DATAIMPULSE_PROXY;
 
   let currentUrl = targetUrl.trim();
+  if (!currentUrl.startsWith('http://') && !currentUrl.startsWith('https://')) {
+    currentUrl = `https://${currentUrl}`;
+  }
+  currentUrl = currentUrl.replace(/^(https?:\/\/)(linkedin\.com)/i, '$1www.linkedin.com');
   let remainingRedirects = redirectsLeft;
 
   while (true) {
@@ -184,7 +188,9 @@ export async function fetchViaResidentialProxy(
     const location = typeof res.headers.location === 'string' ? res.headers.location : undefined;
     if (res.status >= 300 && res.status < 400 && location && remainingRedirects > 0) {
       remainingRedirects--;
-      currentUrl = new URL(location, currentUrl).toString();
+      currentUrl = new URL(location, currentUrl)
+        .toString()
+        .replace(/^(https?:\/\/)(linkedin\.com)/i, '$1www.linkedin.com');
       continue;
     }
 

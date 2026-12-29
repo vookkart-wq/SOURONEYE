@@ -53,7 +53,10 @@ export const BatchRadarModal: React.FC<BatchRadarModalProps> = ({
   const latestRunAgeMin = latestRun?.started_at
     ? Math.floor((Date.now() - Date.parse(latestRun.started_at)) / 60_000)
     : 0;
-  const looksStale = Boolean(isRunning && (!latestRun || latestRunAgeMin >= 10 || schedule?.status === 'running'));
+  // Only flag stale if no run row exists while locked, or the active run has exceeded 10 minutes
+  const looksStale = Boolean(
+    isRunning && ((!latestRun && schedule?.status === 'running') || (latestRun?.status === 'running' && latestRunAgeMin >= 10))
+  );
 
   const batchPercent =
     latestRun && latestRun.batches_total > 0

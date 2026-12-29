@@ -71,13 +71,68 @@ async function runWithConcurrency<T, R>(
   return results;
 }
 
-async function callOpenAiSourcing(
+export function sanitizeCsvCell(val: unknown): string {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
+  return s;
+}
+
+interface ServerCascadeTier {
+  portal: 'openai' | 'deepseek' | 'openrouter' | 'bitdeer' | 'deepinfra';
+  enabled: boolean;
+  model: string;
+}
+
+async function getServerAiCascadeTiers(): Promise<ServerCascadeTier[]> {
+  const env = getServerEnv();
+  const keyMap: Record<ServerCascadeTier['portal'], string | undefined> = {
+    openai: env.OPENAI_API_KEY,
+    deepseek: env.DEEPSEEK_API_KEY,
+    openrouter: env.OPENROUTER_API_KEY,
+    bitdeer: env.BITDEER_API_KEY,
+    deepinfra: env.DEEPINFRA_API_KEY
+  };
+
+  const defaults: ServerCascadeTier[] = [
+    { portal: 'openai', enabled: true, model: 'gpt-6-luna' },
+    { portal: 'deepseek', enabled: Boolean(env.DEEPSEEK_API_KEY), model: 'deepseek-chat' },
+    { portal: 'openrouter', enabled: Boolean(env.OPENROUTER_API_KEY), model: 'openai/gpt-6-luna' }
+  ];
+
+  try {
+    const supabase = getServiceSupabase();
+    const { data } = await supabase
+      .from('system_settings')
+      .select('value')
+      .eq('key', 'ai_priority_cascade')
+      .maybeSingle();
+    const tiers = data?.value?.tiers;
+    if (Array.isArray(tiers) && tiers.length > 0) {
+      const enabledConfigured = tiers
+        .filter((t: any) => t && t.enabled && keyMap[t.portal as ServerCascadeTier['portal']])
+        .sort((a: any, b: any) => (a.priority ?? a.tier ?? 99) - (b.priority ?? b.tier ?? 99))
+        .map((t: any) => ({
+          portal: t.portal as ServerCascadeTier['portal'],
+          enabled: true,
+          model: String(t.model || 'gpt-6-luna')
+        }));
+      if (enabledConfigured.length > 0) return enabledConfigured;
+    }
+  } catch {
+    // Fallback to defaults
+  }
+  return defaults.filter((t) => t.enabled && keyMap[t.portal]);
+}
+
+async function callServerSourcingCascade(
   job: MasterJob,
   roster: Person[],
-  maxBackups: number
-): Promise<{ primary?: any; backups?: any[] } | null> {
-  const apiKey = getServerEnv().OPENAI_API_KEY;
-  if (!apiKey) return null;
+  maxBackups: number,
+  customPrompt?: string | null
+): Promise<{ parsed: { primary?: any; backups?: any[] }; model: string } | null> {
+  const env = getServerEnv();
+  const tiers = await getServerAiCascadeTiers();
+  if (tiers.length === 0) return null;
 
   const sanitized = sanitizeRosterForSourcingPrompt(roster);
   const candidates = (sanitized.length > 0 ? sanitized : roster).slice(0, 400);
@@ -93,16 +148,13 @@ async function callOpenAiSourcing(
       ? '(Company size is under 20: select ONLY 1 primary hiring authority, leave backups as an empty array [])'
       : `(Select 1 Primary and up to ${maxBackups} ranked backups based on company size; total up to ${maxMembers} decision-makers)`;
 
-  const cleanedJd = cleanJobDescriptionForAi(job.description || '').slice(0, 3500);
+  const basePrompt = customPrompt?.trim() || SOURCING_SYSTEM_PROMPT;
+  const systemContent = basePrompt.includes('{{MAX_BACKUPS}}')
+    ? basePrompt.replace(/\{\{MAX_BACKUPS\}\}/g, String(maxBackups))
+    : `${basePrompt}\n\n${sizeRule}`;
 
-  const payload = JSON.stringify({
-    model: 'gpt-6-luna',
-    response_format: { type: 'json_object' },
-    messages: [
-      { role: 'system', content: `${SOURCING_SYSTEM_PROMPT}\n\n${sizeRule}` },
-      {
-        role: 'user',
-        content: `JOB TITLE: ${job.title}
+  const cleanedJd = cleanJobDescriptionForAi(job.description || '').slice(0, 3500);
+  const userContent = `JOB TITLE: ${job.title}
 COMPANY: ${job.company_name || 'Target Company'}
 JOB LOCATION: ${job.location || 'Not specified'}
 DEPARTMENT: ${job.department || 'Not specified'}
@@ -117,60 +169,87 @@ ${cleanedJd}
 ANONYMOUS COMPANY ROSTER:
 """
 ${rosterLines}
-"""`
-      }
-    ]
-  });
+"""`;
 
-  return new Promise((resolve) => {
-    const req = https.request(
-      {
-        hostname: 'api.openai.com',
-        port: 443,
-        path: '/v1/chat/completions',
-        method: 'POST',
-        timeout: 25_000,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Length': Buffer.byteLength(payload)
+  const endpointMap: Record<ServerCascadeTier['portal'], { host: string; path: string; key?: string }> = {
+    openai: { host: 'api.openai.com', path: '/v1/chat/completions', key: env.OPENAI_API_KEY },
+    deepseek: { host: 'api.deepseek.com', path: '/v1/chat/completions', key: env.DEEPSEEK_API_KEY },
+    openrouter: { host: 'openrouter.ai', path: '/api/v1/chat/completions', key: env.OPENROUTER_API_KEY },
+    bitdeer: { host: 'api-inference.bitdeer.ai', path: '/v1/chat/completions', key: env.BITDEER_API_KEY },
+    deepinfra: { host: 'api.deepinfra.com', path: '/v1/openai/chat/completions', key: env.DEEPINFRA_API_KEY }
+  };
+
+  for (const tier of tiers) {
+    const ep = endpointMap[tier.portal];
+    if (!ep?.key) continue;
+
+    const bodyObj: Record<string, any> = {
+      model: tier.model,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemContent },
+        { role: 'user', content: userContent }
+      ]
+    };
+    const payload = JSON.stringify(bodyObj);
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${ep.key}`,
+      'Content-Length': String(Buffer.byteLength(payload))
+    };
+    if (tier.portal === 'openrouter') {
+      headers['HTTP-Referer'] = env.PUBLIC_APP_URL || 'https://souroneye.io';
+      headers['X-Title'] = 'Souron Eye';
+    } else if (tier.portal === 'bitdeer') {
+      headers['x-api-key'] = ep.key;
+    }
+
+    const parsed = await new Promise<{ primary?: any; backups?: any[] } | null>((resolve) => {
+      const req = https.request(
+        { hostname: ep.host, port: 443, path: ep.path, method: 'POST', timeout: 25_000, headers },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => (data += chunk));
+          res.on('end', () => {
+            if ((res.statusCode || 500) >= 400) {
+              resolve(null);
+              return;
+            }
+            try {
+              const outer = JSON.parse(data);
+              const content = outer?.choices?.[0]?.message?.content || '';
+              const cleaned = content.replace(/```json/gi, '').replace(/```/g, '').trim();
+              resolve(JSON.parse(cleaned));
+            } catch {
+              resolve(null);
+            }
+          });
         }
-      },
-      (res) => {
-        let data = '';
-        res.on('data', (chunk) => (data += chunk));
-        res.on('end', () => {
-          if ((res.statusCode || 500) >= 400) {
-            resolve(null);
-            return;
-          }
-          try {
-            const outer = JSON.parse(data);
-            const content = outer?.choices?.[0]?.message?.content || '';
-            const cleaned = content.replace(/```json/gi, '').replace(/```/g, '').trim();
-            resolve(JSON.parse(cleaned));
-          } catch {
-            resolve(null);
-          }
-        });
-      }
-    );
-
-    req.on('error', () => resolve(null));
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(null);
+      );
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(null);
+      });
+      req.write(payload);
+      req.end();
     });
-    req.write(payload);
-    req.end();
-  });
+
+    if (parsed?.primary?.person_id) {
+      return { parsed, model: tier.model };
+    }
+  }
+
+  return null;
 }
 
 async function resolveTargetContactsForJobServer(
   job: MasterJob,
   companyPeople: Person[],
   companyHeadcount?: number | null,
-  companyEmployeeRange?: string | null
+  companyEmployeeRange?: string | null,
+  customPrompt?: string | null
 ): Promise<AiTargetContactsResult> {
   const byId = new Map(companyPeople.map((p) => [p.id, p]));
 
@@ -196,9 +275,10 @@ async function resolveTargetContactsForJobServer(
     };
   }
 
-  // 2. Try gpt-6-luna AI selection
+  // 2. Try AI Priority Cascade (defaults to gpt-6-luna Tier 1, failing over cleanly)
   try {
-    const aiParsed = await callOpenAiSourcing(job, companyPeople, maxBackups);
+    const aiRes = await callServerSourcingCascade(job, companyPeople, maxBackups, customPrompt);
+    const aiParsed = aiRes?.parsed;
     if (aiParsed) {
       const picked: AiTargetContact[] = [];
       if (aiParsed.primary?.person_id && byId.has(aiParsed.primary.person_id)) {
@@ -255,7 +335,7 @@ async function resolveTargetContactsForJobServer(
           backups: picked.slice(1),
           jd_signals_used: [],
           analyzed_at: new Date().toISOString(),
-          model_used: 'gpt-6-luna',
+          model_used: aiRes?.model || 'gpt-6-luna',
           used_ai: true
         };
 
@@ -342,6 +422,17 @@ export async function generateJobsExportCsv(
     }
 
     const clientId = clientIdArg !== undefined ? clientIdArg : (exportRow.client_id ?? null);
+    let clientCustomPrompt: string | null = null;
+    if (clientId) {
+      const { data: clRow } = await supabase
+        .from('clients')
+        .select('ai_settings')
+        .eq('id', clientId)
+        .maybeSingle();
+      if (clRow?.ai_settings?.sourcing_prompt && typeof clRow.ai_settings.sourcing_prompt === 'string') {
+        clientCustomPrompt = clRow.ai_settings.sourcing_prompt;
+      }
+    }
     const jobIds: string[] =
       Array.isArray(jobIdsArg) && jobIdsArg.length > 0
         ? jobIdsArg
@@ -436,7 +527,8 @@ export async function generateJobsExportCsv(
         masterJob,
         companyPeople,
         companyObj?.linkedin_headcount,
-        companyObj?.employee_range
+        companyObj?.employee_range,
+        clientCustomPrompt
       );
 
       return {
@@ -587,7 +679,7 @@ export async function generateJobsExportCsv(
       const b2 = resolvePerson(targetResult.backups?.[1]);
       const b3 = resolvePerson(targetResult.backups?.[2]);
 
-      return {
+      const rawRow: Record<string, string> = {
         'Company Name': masterJob.company_name || '',
         'Company Domain': masterJob.company_domain || '',
         'Company LinkedIn URL': companyObj?.linkedin_url || '',
@@ -611,17 +703,25 @@ export async function generateJobsExportCsv(
         'Backup 1 Title': b1?.title || targetResult.backups?.[0]?.title || '',
         'Backup 1 Email': b1?.work_email || '',
         'Backup 1 LinkedIn': b1?.linkedin_url || '',
+        'Backup 1 Reason': targetResult.backups?.[0]?.reason || '',
 
         'Backup 2 Name': b2?.full_name || targetResult.backups?.[1]?.name || '',
         'Backup 2 Title': b2?.title || targetResult.backups?.[1]?.title || '',
         'Backup 2 Email': b2?.work_email || '',
         'Backup 2 LinkedIn': b2?.linkedin_url || '',
+        'Backup 2 Reason': targetResult.backups?.[1]?.reason || '',
 
         'Backup 3 Name': b3?.full_name || targetResult.backups?.[2]?.name || '',
         'Backup 3 Title': b3?.title || targetResult.backups?.[2]?.title || '',
         'Backup 3 Email': b3?.work_email || '',
-        'Backup 3 LinkedIn': b3?.linkedin_url || ''
+        'Backup 3 LinkedIn': b3?.linkedin_url || '',
+        'Backup 3 Reason': targetResult.backups?.[2]?.reason || ''
       };
+      const safeRow: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawRow)) {
+        safeRow[k] = sanitizeCsvCell(v);
+      }
+      return safeRow;
     });
 
     const csvText = '\uFEFF' + Papa.unparse(csvRows, { quotes: true });

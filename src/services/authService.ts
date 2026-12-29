@@ -83,6 +83,12 @@ export function initAuthSync(onUserChanged?: (user: AuthUser | null) => void): (
       session?.access_token &&
       (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED')
     ) {
+      // Do not auto-login or unmount LoginView while setting a password via invite/recovery URL
+      const href = typeof window !== 'undefined' ? window.location.href : '';
+      const isInviteOrRecovery =
+        href.includes('invite=1') || href.includes('type=recovery') || href.includes('type=invite');
+      if (isInviteOrRecovery) return;
+
       try {
         const user = await exchangeBackendSession(session.access_token, false);
         onUserChanged?.(user);

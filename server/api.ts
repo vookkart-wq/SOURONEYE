@@ -188,7 +188,10 @@ app.post('/api/auth/session', handleSessionLogin);
 app.get('/api/auth/session', handleSessionCheck);
 app.delete('/api/auth/session', handleSessionLogout);
 
-app.get('/api/admin/ai-portals/status', (_req, res) => {
+// ─── Authenticated API Gate ──────────────────────────────────────────────────
+app.use('/api', requireApiAuth);
+
+app.get('/api/admin/ai-portals/status', requireSuperAdmin, (_req, res) => {
   const mask = (key?: string) => {
     if (!key || key.length < 8) return '';
     return `${key.slice(0, 4)}••••••••••••••••••••${key.slice(-4)}`;
@@ -204,9 +207,6 @@ app.get('/api/admin/ai-portals/status', (_req, res) => {
     dataimpulse: { configured: !!env.DATAIMPULSE_PROXY, displayMask: env.DATAIMPULSE_PROXY ? 'Configured' : '' }
   });
 });
-
-// ─── Authenticated API Gate ──────────────────────────────────────────────────
-app.use('/api', requireApiAuth);
 
 // ─── Admin AI Priority Cascade & Portal Health Endpoints ─────────────────────
 app.get('/api/admin/ai-portals/cascade', requireSuperAdmin, async (_req: AuthedRequest, res) => {
@@ -392,7 +392,7 @@ app.post('/api/admin/ai-portals/test', requireSuperAdmin, async (req: AuthedRequ
       Authorization: `Bearer ${key}`
     };
     if (portal === 'openrouter') {
-      headers['HTTP-Referer'] = serverEnv.PUBLIC_APP_URL || 'https://souronai.com';
+      headers['HTTP-Referer'] = serverEnv.PUBLIC_APP_URL || 'https://souroneye.io';
       headers['X-Title'] = 'Souron Eye';
     } else if (portal === 'bitdeer') {
       headers['x-api-key'] = key;
@@ -496,7 +496,7 @@ app.post('/api/admin/ai-portals/models', requireSuperAdmin, async (req: AuthedRe
     Authorization: `Bearer ${key}`
   };
   if (portal === 'openrouter') {
-    headers['HTTP-Referer'] = serverEnv.PUBLIC_APP_URL || 'https://souronai.com';
+    headers['HTTP-Referer'] = serverEnv.PUBLIC_APP_URL || 'https://souroneye.io';
     headers['X-Title'] = 'Souron Eye';
   } else if (portal === 'bitdeer') {
     headers['x-api-key'] = key;
@@ -564,7 +564,18 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
 
 const port = parseInt(env.API_PORT || '4000', 10);
 if (process.env.VITEST !== 'true') {
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     console.log(`[SouronEye API] Listening on http://0.0.0.0:${port}`);
   });
+  const shutdown = (signal: string) => {
+    console.log(`[SouronEye API] ${signal} received, closing HTTP server...`);
+    const forceTimer = setTimeout(() => process.exit(1), 5000);
+    if (typeof forceTimer.unref === 'function') forceTimer.unref();
+    server.close(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }

@@ -396,7 +396,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
                   <h2 className="text-base font-bold text-slate-900 truncate" title={job.company_name}>
                     {job.company_name}
                   </h2>
-                  {!isPureCompanyView && usedAi && (
+                  {!isPureCompanyView && usedAi && !effectiveClientMasked && (
                     <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-100 text-amber-900 border border-amber-200 shrink-0">
                       {modelUsed || 'gpt-6-luna'}
                     </span>

@@ -1,5 +1,41 @@
 import { Router } from 'express';
 import { getServerEnv } from '../env.ts';
+import { requireSuperAdmin } from '../auth.ts';
+
+const UPSTREAM_TIMEOUT_MS = 30_000;
+
+const AI_ALLOWED_ROUTES: Array<{ method: string; pattern: RegExp }> = [
+  { method: 'POST', pattern: /^\/(?:v1\/)?chat\/completions\/?$/ },
+  { method: 'POST', pattern: /^\/(?:v1\/)?decisions\/?$/ },
+  { method: 'GET', pattern: /^\/(?:v1\/)?models\/?$/ }
+];
+
+const LEADOCEAN_ALLOWED_ROUTES: Array<{ method: string; pattern: RegExp }> = [
+  { method: 'POST', pattern: /^\/v1\/people\/search\/?$/ },
+  { method: 'POST', pattern: /^\/v1\/people\/enrich\/?$/ },
+  { method: 'GET', pattern: /^\/v1\/account\/?$/ }
+];
+
+const REOON_ALLOWED_ROUTES: Array<{ method: string; pattern: RegExp }> = [
+  { method: 'GET', pattern: /^\/v1\/check-account-balance\/?$/ },
+  { method: 'POST', pattern: /^\/v1\/create-bulk-verification-task\/?$/ },
+  { method: 'GET', pattern: /^\/v1\/get-result-bulk-verification-task\/?$/ }
+];
+
+function isRouteAllowed(method: string, rawUrl: string, rules: Array<{ method: string; pattern: RegExp }>): boolean {
+  const pathname = new URL(rawUrl, 'http://localhost').pathname;
+  return rules.some((r) => r.method === method.toUpperCase() && r.pattern.test(pathname));
+}
+
+async function fetchWithAbort(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function buildProxiesRouter(): Router {
   const env = getServerEnv();
@@ -12,6 +48,10 @@ export function buildProxiesRouter(): Router {
   ) => {
     return async (req: any, res: any) => {
       try {
+        if (!isRouteAllowed(req.method, req.url, AI_ALLOWED_ROUTES)) {
+          res.status(403).json({ error: 'Proxy route or method is not allowed' });
+          return;
+        }
         // Explicit custom header wins if supplied; NEVER forward user's Supabase JWT to AI providers
         const rawHeader = req.headers['x-provider-api-key'];
         const rawCustom = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
@@ -36,17 +76,23 @@ export function buildProxiesRouter(): Router {
 
         const init: RequestInit = { method: req.method, headers };
         if (req.method !== 'GET' && req.method !== 'HEAD') {
-          init.body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
+          try {
+            init.body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
+          } catch {
+            res.status(400).json({ error: 'Invalid request body' });
+            return;
+          }
         }
 
-        const upstream = await fetch(upstreamUrl, init);
+        const upstream = await fetchWithAbort(upstreamUrl, init);
         const text = await upstream.text();
         res
           .status(upstream.status)
           .setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json')
           .send(text);
       } catch (err: any) {
-        res.status(502).json({ error: err?.message || `AI proxy error (${targetBase})` });
+        const msg = err?.name === 'AbortError' ? 'AI proxy upstream timeout' : err?.message || `AI proxy error (${targetBase})`;
+        res.status(502).json({ error: msg });
       }
     };
   };
@@ -56,7 +102,7 @@ export function buildProxiesRouter(): Router {
   router.use(
     '/openrouter',
     createAiForwarder('https://openrouter.ai/api/v1', env.OPENROUTER_API_KEY, () => ({
-      'HTTP-Referer': env.PUBLIC_APP_URL || 'https://souronai.com',
+      'HTTP-Referer': env.PUBLIC_APP_URL || 'https://souroneye.io',
       'X-Title': 'Souron Eye'
     }))
   );
@@ -74,9 +120,13 @@ export function buildProxiesRouter(): Router {
   );
   router.use('/deepinfra', createAiForwarder('https://api.deepinfra.com', env.DEEPINFRA_API_KEY));
 
-  // LeadOcean reverse proxy (x-api-key server injection)
-  router.use('/leadocean', async (req, res) => {
+  // LeadOcean reverse proxy (Super Admin only; regular users use /api/people/*)
+  router.use('/leadocean', requireSuperAdmin, async (req, res) => {
     try {
+      if (!isRouteAllowed(req.method, req.url, LEADOCEAN_ALLOWED_ROUTES)) {
+        res.status(403).json({ error: 'LeadOcean proxy route or method is not allowed' });
+        return;
+      }
       const upstreamUrl = `https://api.leadocean.io${req.url}`;
       const clientKey = req.headers['x-api-key'] as string | undefined;
       const effectiveKey =
@@ -94,17 +144,21 @@ export function buildProxiesRouter(): Router {
       if (req.method !== 'GET' && req.method !== 'HEAD' && req.body && Object.keys(req.body).length > 0) {
         init.body = JSON.stringify(req.body);
       }
-      const upstream = await fetch(upstreamUrl, init);
+      const upstream = await fetchWithAbort(upstreamUrl, init);
       const text = await upstream.text();
       res.status(upstream.status).setHeader('Content-Type', 'application/json').send(text);
     } catch (err: any) {
-      res.status(502).json({ error: err?.message || 'LeadOcean proxy error' });
+      res.status(502).json({ error: err?.name === 'AbortError' ? 'LeadOcean proxy timeout' : err?.message || 'LeadOcean proxy error' });
     }
   });
 
-  // Reoon proxy (key query/body injection)
-  router.use('/reoon', async (req, res) => {
+  // Reoon proxy (Super Admin only; regular users use /api/people/*)
+  router.use('/reoon', requireSuperAdmin, async (req, res) => {
     try {
+      if (!isRouteAllowed(req.method, req.url, REOON_ALLOWED_ROUTES)) {
+        res.status(403).json({ error: 'Reoon proxy route or method is not allowed' });
+        return;
+      }
       const parsed = new URL(req.url, 'http://localhost');
       const headerKey = req.headers['x-reoon-key'] as string | undefined;
       let key = headerKey && headerKey !== 'undefined' && headerKey !== 'null' ? headerKey : parsed.searchParams.get('key');
@@ -113,7 +167,7 @@ export function buildProxiesRouter(): Router {
 
       const upstreamUrl = `https://emailverifier.reoon.com/api${parsed.pathname}${parsed.search}`;
       if (req.method === 'GET') {
-        const r = await fetch(upstreamUrl, { headers: { Accept: 'application/json' } });
+        const r = await fetchWithAbort(upstreamUrl, { headers: { Accept: 'application/json' } });
         res.status(r.status).setHeader('Content-Type', 'application/json').send(await r.text());
         return;
       }
@@ -121,14 +175,14 @@ export function buildProxiesRouter(): Router {
       if (!payload.key || payload.key === 'undefined' || payload.key === 'null') {
         payload.key = env.REOON_API_KEY || '';
       }
-      const r = await fetch(upstreamUrl, {
+      const r = await fetchWithAbort(upstreamUrl, {
         method: req.method,
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(payload)
       });
       res.status(r.status).setHeader('Content-Type', 'application/json').send(await r.text());
     } catch (err: any) {
-      res.status(502).json({ status: 'error', reason: err?.message || 'Reoon proxy error' });
+      res.status(502).json({ status: 'error', reason: err?.name === 'AbortError' ? 'Reoon proxy timeout' : err?.message || 'Reoon proxy error' });
     }
   });
 

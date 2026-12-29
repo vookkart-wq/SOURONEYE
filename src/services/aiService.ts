@@ -364,13 +364,40 @@ ${rosterLines}
 """`;
 
   try {
-    const aiRes = await callServerAiChat({
-      portal: 'openai',
-      model: 'gpt-6-luna',
-      jsonMode: true,
-      systemPrompt,
-      userPrompt
-    });
+    let cascadeTiers: Array<{ portal: AiPortalType; model: string }> = [
+      { portal: 'openai', model: 'gpt-6-luna' }
+    ];
+    try {
+      const cascade = await fetchAiPriorityCascade();
+      const enabled = (cascade?.tiers || [])
+        .filter((t: any) => t.enabled && t.configured !== false)
+        .sort((a: any, b: any) => (a.priority ?? a.tier ?? 99) - (b.priority ?? b.tier ?? 99))
+        .map((t: any) => ({ portal: t.portal as AiPortalType, model: t.model || DEFAULT_MODELS[t.portal as AiPortalType] }));
+      if (enabled.length > 0) cascadeTiers = enabled;
+    } catch {
+      // Non-admin or offline cascade fetch falls back cleanly to gpt-6-luna
+    }
+
+    let aiRes: AiChatResult | null = null;
+    let lastCascadeErr: any = null;
+    for (const tier of cascadeTiers) {
+      try {
+        aiRes = await callServerAiChat({
+          portal: tier.portal,
+          model: tier.model,
+          jsonMode: true,
+          systemPrompt,
+          userPrompt
+        });
+        if (aiRes?.content) break;
+      } catch (tierErr: any) {
+        lastCascadeErr = tierErr;
+        console.warn(`[rankHiringTeam] Tier ${tier.portal}/${tier.model} failed, trying next...`, tierErr?.message);
+      }
+    }
+    if (!aiRes?.content) {
+      throw lastCascadeErr || new Error('All configured AI cascade tiers failed');
+    }
 
     const cleanedJson = aiRes.content.replace(/```json/gi, '').replace(/```/g, '').trim();
     const parsed = JSON.parse(cleanedJson);

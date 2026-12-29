@@ -45,6 +45,10 @@ tamRouter.post('/tam/ingest', async (req: AuthedRequest, res) => {
 
 tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
   const clientId = resolveScopedClientId(req, req.query.clientId as string | undefined);
+  if (req.authUser?.role !== 'super_admin' && !clientId) {
+    res.status(403).json({ error: 'Workspace access required' });
+    return;
+  }
   const supabase = getServiceSupabase();
 
   let q = supabase
@@ -62,20 +66,33 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
     return;
   }
 
-  const pendingQuery = clientId
-    ? supabase
-        .from('master_companies')
-        .select('id, client_tams!inner(client_id)', { count: 'exact', head: true })
-        .eq('client_tams.client_id', clientId)
-        .in('status', ['pending_enrichment', 'enriching'])
-    : supabase
-        .from('master_companies')
-        .select('id', { count: 'exact', head: true })
-        .in('status', ['pending_enrichment', 'enriching']);
+  const makeStatusCountQuery = (statuses: string[]) =>
+    clientId
+      ? supabase
+          .from('master_companies')
+          .select('id, client_tams!inner(client_id)', { count: 'exact', head: true })
+          .eq('client_tams.client_id', clientId)
+          .in('status', statuses)
+      : supabase
+          .from('master_companies')
+          .select('id', { count: 'exact', head: true })
+          .in('status', statuses);
 
-  const { count: pendingCompanies } = await pendingQuery;
+  const [pendingRes, enrichingRes] = await Promise.all([
+    makeStatusCountQuery(['pending_enrichment']),
+    makeStatusCountQuery(['enriching'])
+  ]);
 
-  res.json({ jobs: data || [], pendingCompanies: pendingCompanies || 0 });
+  if (pendingRes.error) {
+    res.status(500).json({ error: pendingRes.error.message });
+    return;
+  }
+
+  res.json({
+    jobs: data || [],
+    pendingCompanies: pendingRes.count || 0,
+    enrichingCompanies: enrichingRes.count || 0
+  });
 });
 
 tamRouter.post('/companies/:id/enrich', requireSuperAdmin, async (req, res) => {
@@ -147,18 +164,25 @@ tamRouter.post('/companies/enrich-pending', requireSuperAdmin, async (req: Authe
     return;
   }
 
-  // Deduplicate against already queued or running company_enrich jobs
-  const { data: activeJobs } = await supabase
-    .from('background_jobs')
-    .select('payload')
-    .eq('job_type', 'company_enrich')
-    .in('status', ['queued', 'running'])
-    .limit(10000);
-
+  // Deduplicate against ALL queued/running company_enrich jobs (paginated past PostgREST 1,000-row cap)
   const activeCompanyIds = new Set<string>();
-  for (const j of activeJobs || []) {
-    const cid = String((j as any).payload?.companyId || '').trim();
-    if (cid) activeCompanyIds.add(cid);
+  let activeOffset = 0;
+  const ACTIVE_PAGE = 1000;
+  while (true) {
+    const { data: activeJobs, error: activeErr } = await supabase
+      .from('background_jobs')
+      .select('payload')
+      .eq('job_type', 'company_enrich')
+      .in('status', ['queued', 'running'])
+      .order('id', { ascending: true })
+      .range(activeOffset, activeOffset + ACTIVE_PAGE - 1);
+    if (activeErr || !activeJobs || activeJobs.length === 0) break;
+    for (const j of activeJobs) {
+      const cid = String((j as any).payload?.companyId || '').trim();
+      if (cid) activeCompanyIds.add(cid);
+    }
+    if (activeJobs.length < ACTIVE_PAGE) break;
+    activeOffset += ACTIVE_PAGE;
   }
 
   const uniqueCandidateIds = Array.from(new Set(rows.map((r) => r.id)));

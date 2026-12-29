@@ -680,7 +680,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       id: 'agencies',
       label: 'Client Workspaces',
       icon: <Building2 className="w-3.5 h-3.5" />,
-      hidden: !isSuperAdmin
+      hidden: !isSuperAdmin || effectiveViewMode !== 'admin'
     },
     { id: 'team', label: 'Team & Invites', icon: <Users className="w-3.5 h-3.5" />, hidden: !canManageTeam },
     { id: 'ai', label: 'AI & Prompts', icon: <Sparkles className="w-3.5 h-3.5" /> },
@@ -694,7 +694,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       id: 'platform',
       label: 'Platform & Radar',
       icon: <Server className="w-3.5 h-3.5" />,
-      hidden: !isSuperAdmin
+      hidden: !isSuperAdmin || effectiveViewMode !== 'admin'
     }
   ];
 
@@ -1133,6 +1133,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
+                          if (!window.confirm(`Remove team member ${m.email}? This deletes their login immediately.`)) {
+                            return;
+                          }
                           try {
                             await apiJson(`/api/team/member/${m.id}`, { method: 'DELETE' });
                             loadTeam();

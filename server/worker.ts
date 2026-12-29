@@ -9,9 +9,20 @@ import type { BackgroundJobRecord } from '../shared/types.ts';
 const env = getServerEnv();
 const workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 7)}`;
 const WORKER_CONCURRENCY = 50;
+const IDLE_POLL_MS = 15_000;
+const ACTIVE_POLL_MS = 250;
+
+let isShuttingDown = false;
+let activeInFlight = 0;
+
+function isPermanentFailureMessage(msg?: string | null): boolean {
+  if (!msg) return false;
+  return /404|not found|blacklisted|deleted profile|missing valid linkedin|unsupported job type|missing payload/i.test(msg);
+}
 
 async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<void> {
   const supabase = getServiceSupabase();
+  activeInFlight++;
   try {
     if (job.job_type === 'company_enrich') {
       const companyId = String(job.payload?.companyId || '');
@@ -20,6 +31,9 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
         .update({ progress: { stage: 'enriching', companyId }, updated_at: new Date().toISOString() })
         .eq('id', job.id);
       const res = await enrichCompanyServer(companyId);
+      if (!res.success && !isPermanentFailureMessage(res.error) && job.attempts < job.max_attempts) {
+        throw new Error(res.error || 'Transient company enrichment failure');
+      }
       await supabase
         .from('background_jobs')
         .update({
@@ -37,10 +51,10 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
       const jobId = String(job.payload?.jobId || '');
       const { data: jobRow } = await supabase
         .from('master_jobs')
-        .select('id, linkedin_job_id, title, company_name, location, description')
+        .select('id, linkedin_job_id, title, company_name, location, description, status')
         .eq('id', jobId)
         .maybeSingle();
-      if (!jobRow) {
+      if (!jobRow || jobRow.status === 'CLOSED') {
         await supabase
           .from('background_jobs')
           .update({
@@ -57,6 +71,12 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
         .update({ progress: { stage: 'hydrating', jobId }, updated_at: new Date().toISOString() })
         .eq('id', job.id);
       const ok = await hydrateAndClassifyJobOnServer(jobRow);
+      if (!ok) {
+        const { data: after } = await supabase.from('master_jobs').select('status').eq('id', jobId).maybeSingle();
+        if (after?.status !== 'CLOSED' && job.attempts < job.max_attempts) {
+          throw new Error('Job hydration/classification returned incomplete');
+        }
+      }
       await supabase
         .from('background_jobs')
         .update({
@@ -76,6 +96,9 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
         .update({ progress: { stage: 'scanning_roster', companyId }, updated_at: new Date().toISOString() })
         .eq('id', job.id);
       const res = await scanCompanyRosterServer(companyId, { clientId: job.client_id });
+      if (!res.success && !isPermanentFailureMessage(res.reason) && job.attempts < job.max_attempts) {
+        throw new Error(res.reason || 'Transient roster scan failure');
+      }
       await supabase
         .from('background_jobs')
         .update({
@@ -148,16 +171,21 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
         updated_at: new Date().toISOString()
       })
       .eq('id', job.id);
+  } finally {
+    activeInFlight--;
   }
 }
 
 let polling = false;
-async function drainBackgroundQueue(): Promise<void> {
-  if (polling) return;
+let pollTimer: NodeJS.Timeout | null = null;
+
+async function drainBackgroundQueue(): Promise<boolean> {
+  if (polling || isShuttingDown) return false;
   polling = true;
+  let processedAny = false;
   try {
     const supabase = getServiceSupabase();
-    while (true) {
+    while (!isShuttingDown) {
       const { data: claimed, error } = await supabase.rpc('claim_background_jobs', {
         p_worker_id: workerId,
         p_job_types: ['company_enrich', 'job_hydrate_classify', 'roster_enrich', 'export_csv'],
@@ -166,6 +194,7 @@ async function drainBackgroundQueue(): Promise<void> {
 
       if (error || !claimed || claimed.length === 0) break;
 
+      processedAny = true;
       const jobs = claimed as BackgroundJobRecord[];
       await Promise.all(
         jobs.map(async (j, idx) => {
@@ -183,20 +212,36 @@ async function drainBackgroundQueue(): Promise<void> {
   } finally {
     polling = false;
   }
+  return processedAny;
 }
 
-console.log(`[SouronEye Worker] Starting (${workerId}, concurrency=${WORKER_CONCURRENCY})...`);
+function scheduleNextPoll(delayMs: number): void {
+  if (isShuttingDown) return;
+  pollTimer = setTimeout(async () => {
+    const hadWork = await drainBackgroundQueue().catch(() => false);
+    scheduleNextPoll(hadWork ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+  }, delayMs);
+}
+
+console.log(`[SouronEye Worker] Starting (${workerId}, concurrency=${WORKER_CONCURRENCY}, idlePollMs=${IDLE_POLL_MS})...`);
 console.log(`[SouronEye Worker] AUTO_RADAR_WORKER_ENABLED=${env.AUTO_RADAR_WORKER_ENABLED}`);
 
 startBackgroundScheduler();
-drainBackgroundQueue().catch(() => {});
-setInterval(() => {
-  drainBackgroundQueue().catch(() => {});
-}, 2000);
+scheduleNextPoll(500);
 
 const shutdown = (sig: string) => {
-  console.log(`[SouronEye Worker] ${sig} received, exiting.`);
-  process.exit(0);
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  if (pollTimer) clearTimeout(pollTimer);
+  console.log(`[SouronEye Worker] ${sig} received, draining ${activeInFlight} active job(s)...`);
+  const deadline = Date.now() + 15_000;
+  const waitTimer = setInterval(() => {
+    if (activeInFlight <= 0 || Date.now() >= deadline) {
+      clearInterval(waitTimer);
+      console.log(`[SouronEye Worker] Exiting cleanly (remaining=${activeInFlight}).`);
+      process.exit(0);
+    }
+  }, 200);
 };
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));

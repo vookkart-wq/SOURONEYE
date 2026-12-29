@@ -104,6 +104,7 @@ function pickBestReoonResult(
     const safeCatchAll = ordered.find(
       (r) =>
         isCatchAllHit(r) &&
+        r.is_safe_to_send === true &&
         isCleanMailbox(r) &&
         r.can_connect_smtp === true &&
         r.mx_accepts_mail === true

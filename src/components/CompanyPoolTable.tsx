@@ -66,15 +66,18 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
 
         const ids = res.companies.map((c) => c.id);
         if (ids.length > 0) {
-          const { data: jobRows } = await supabase
-            .from('master_jobs')
-            .select('company_id')
-            .in('company_id', ids)
-            .eq('status', 'ACTIVE');
+          const countEntries = await Promise.all(
+            ids.map(async (companyId) => {
+              const { count } = await supabase
+                .from('master_jobs')
+                .select('id', { count: 'exact', head: true })
+                .eq('company_id', companyId)
+                .eq('status', 'ACTIVE');
+              return [companyId, count || 0] as const;
+            })
+          );
           const counts: Record<string, number> = {};
-          for (const row of jobRows || []) {
-            counts[row.company_id] = (counts[row.company_id] || 0) + 1;
-          }
+          for (const [cid, cnt] of countEntries) counts[cid] = cnt;
           setJobCounts(counts);
         } else {
           setJobCounts({});
