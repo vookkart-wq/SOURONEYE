@@ -99,17 +99,17 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
       )}
       <aside
         className={`
-          w-72 shrink-0 bg-white border border-amber-200/80 shadow-xs flex flex-col
+          shrink-0 bg-white border border-amber-200/80 shadow-xs flex flex-col
           transition-all duration-300 select-none
           ${
             isOpenMobile
-              ? 'fixed inset-y-0 left-0 z-50 h-full rounded-none shadow-2xl p-2'
-              : 'hidden lg:flex lg:h-fit lg:rounded-2xl'
+              ? 'fixed inset-y-0 left-0 z-50 w-72 h-full rounded-none shadow-2xl p-2'
+              : 'hidden lg:flex lg:w-[224px] lg:h-fit lg:rounded-2xl'
           }
         `}
       >
         {/* Header */}
-        <div className="p-4 border-b border-amber-200/80 flex items-center justify-between shrink-0">
+        <div className="p-3.5 border-b border-amber-200/80 flex items-center justify-between shrink-0">
           <div className="flex items-center space-x-2">
             <div className="w-7 h-7 rounded-lg bg-amber-500/10 flex items-center justify-center text-[#D97706]">
               <Filter className="w-4 h-4" />
@@ -153,7 +153,7 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
 
         {/* Filter Sections (full height on desktop so nothing gets awkwardly clipped) */}
         <div
-          className={`p-4 space-y-5 ${
+          className={`p-3.5 space-y-4 ${
             isOpenMobile ? 'flex-1 overflow-y-auto' : ''
           }`}
         >
@@ -162,7 +162,7 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
             <button
               type="button"
               onClick={() => toggleSection('location')}
-              className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
+              className="w-full flex items-center justify-between gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
             >
               <span className="flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-[#D97706]" />
@@ -194,7 +194,7 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
             <button
               type="button"
               onClick={() => toggleSection('workplace')}
-              className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
+              className="w-full flex items-center justify-between gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
             >
               <span className="flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-[#D97706]" />
@@ -216,7 +216,7 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
             <button
               type="button"
               onClick={() => toggleSection('seniority')}
-              className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
+              className="w-full flex items-center justify-between gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
             >
               <span className="flex items-center gap-1.5">
                 <Layers className="w-3.5 h-3.5 text-[#D97706]" />
@@ -238,7 +238,7 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
             <button
               type="button"
               onClick={() => toggleSection('employment')}
-              className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
+              className="w-full flex items-center justify-between gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
             >
               <span className="flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-[#D97706]" />
@@ -260,7 +260,7 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
             <button
               type="button"
               onClick={() => toggleSection('department')}
-              className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
+              className="w-full flex items-center justify-between gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-700 hover:text-slate-900 cursor-pointer mb-2"
             >
               <span className="flex items-center gap-1.5">
                 <Briefcase className="w-3.5 h-3.5 text-[#D97706]" />

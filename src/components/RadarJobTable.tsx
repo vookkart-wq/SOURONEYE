@@ -286,7 +286,7 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
       0 || Boolean(filters.locationQuery.trim());
 
   return (
-    <div className="flex flex-col lg:flex-row gap-5 items-start">
+    <div className="flex flex-col lg:flex-row gap-4 items-start">
       <JobFilterSidebar
         filters={filters}
         facets={facets}

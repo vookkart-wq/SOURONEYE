@@ -624,7 +624,7 @@ export default function App() {
         </header>
 
         {/* Main View */}
-        <main className="flex-1 p-5 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 p-4 max-w-[1920px] w-full mx-auto">
           {activeTab === 'dashboard' && (
             <OverviewDashboard
               metrics={metrics}

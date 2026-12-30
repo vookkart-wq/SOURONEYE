@@ -189,7 +189,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       className={`${
-        isCollapsed ? 'w-16' : 'w-72'
+        isCollapsed ? 'w-16' : 'w-[244px]'
       } bg-white border-r border-amber-200/80 flex flex-col h-screen sticky top-0 select-none z-30 shrink-0 transition-all duration-300`}
     >
       {/* Brand Header */}
@@ -201,33 +201,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
       ) : (
-        <div className="p-4 pb-3.5 border-b border-amber-200/80">
-          <div className="flex items-center justify-between gap-2">
+        <div className="p-3.5 pb-3 border-b border-amber-200/80">
+          <div className="flex items-center justify-between gap-1.5">
             <div className="flex-1 min-w-0 flex items-center">
               <picture className="w-full">
                 <source srcSet="/logo.webp" type="image/webp" />
                 <img
                   src="/logo.png"
                   alt="Souron Eye"
-                  className="w-full h-auto max-h-[76px] object-contain object-left drop-shadow-sm transition-transform hover:scale-[1.01]"
+                  className="w-full h-auto max-h-[64px] object-contain object-left drop-shadow-sm transition-transform hover:scale-[1.01]"
                 />
               </picture>
             </div>
-            <span className="text-[10px] font-bold tracking-wider uppercase px-2.5 py-1 rounded-lg bg-amber-100/80 text-amber-900 border border-amber-300/80 shadow-2xs shrink-0">
+            <span className="text-[9.5px] font-bold tracking-wider uppercase px-2 py-0.5 rounded-lg bg-amber-100/80 text-amber-900 border border-amber-300/80 shadow-2xs shrink-0">
               {viewMode === 'client' ? 'Client' : 'Master'}
             </span>
           </div>
 
           {/* Eye is watching Status Badge */}
-          <div className="mt-3 flex items-center justify-between px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-50/95 via-orange-50/70 to-amber-50/90 border border-amber-200/80 shadow-[0_1px_2px_rgba(217,119,6,0.06)]">
-            <div className="flex items-center space-x-2.5">
+          <div className="mt-2.5 flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl bg-gradient-to-r from-amber-50/95 via-orange-50/70 to-amber-50/90 border border-amber-200/80 shadow-[0_1px_2px_rgba(217,119,6,0.06)]">
+            <div className="flex items-center space-x-2 min-w-0">
               <div className="relative flex items-center justify-center w-5 h-5 shrink-0">
                 <span className="animate-ping absolute inline-flex h-3.5 w-3.5 rounded-full bg-amber-400 opacity-35" />
                 <BlinkingEyeIcon />
               </div>
-              <span className="font-semibold text-xs text-amber-950 tracking-tight">Eye is watching</span>
+              <span className="font-semibold text-[11.5px] text-amber-950 tracking-tight whitespace-nowrap">Eye is watching</span>
             </div>
-            <span className="text-[10px] font-mono font-bold text-amber-700 bg-amber-100/90 px-1.5 py-0.5 rounded border border-amber-300/60">
+            <span className="text-[9.5px] font-mono font-bold text-amber-700 bg-amber-100/90 px-1.5 py-0.5 rounded border border-amber-300/60 shrink-0 whitespace-nowrap">
               24/7 LIVE
             </span>
           </div>
@@ -428,9 +428,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* Navigation Links */}
-      <nav className={`flex-1 ${isCollapsed ? 'p-2 space-y-2' : 'p-3.5 space-y-1.5'} overflow-y-auto`}>
+      <nav className={`flex-1 ${isCollapsed ? 'p-2 space-y-2' : 'p-2.5 space-y-1'} overflow-y-auto`}>
         {!isCollapsed && (
-          <div className="text-[11px] uppercase tracking-wider text-[#94A3B8] px-2 mb-2 font-bold">
+          <div className="text-[10.5px] uppercase tracking-wider text-[#94A3B8] px-2 mb-1.5 font-bold">
             Platform
           </div>
         )}
@@ -453,7 +453,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           ? 'bg-amber-100/90 text-amber-800 border border-amber-300/80 shadow-2xs'
                           : 'text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]'
                       }`
-                    : `w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                    : `w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-[13.5px] font-medium transition-colors cursor-pointer ${
                         active
                           ? 'bg-amber-50/90 text-amber-800 font-semibold border border-amber-200/80 shadow-2xs'
                           : 'text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]'
@@ -542,10 +542,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
         ) : (
-          <div className="p-3.5 border-t border-amber-200/80 bg-[#F8FAFC]">
-            <div className="text-[11px] uppercase tracking-wider text-[#94A3B8] px-2 mb-2 font-bold flex items-center justify-between">
+          <div className="p-2.5 border-t border-amber-200/80 bg-[#F8FAFC]">
+            <div className="text-[10.5px] uppercase tracking-wider text-[#94A3B8] px-1.5 mb-1.5 font-bold flex items-center justify-between">
               <span>System Tasks</span>
-              <span className="text-[10px] text-amber-700 bg-amber-100/80 px-1.5 py-0.5 rounded border border-amber-200/60 font-semibold">
+              <span className="text-[9.5px] text-amber-700 bg-amber-100/80 px-1.5 py-0.5 rounded border border-amber-200/60 font-semibold">
                 Admin
               </span>
             </div>
@@ -554,43 +554,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 type="button"
                 onClick={onOpenBatchRadar}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-amber-50/40 border border-amber-200/80 hover:border-amber-200 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
+                className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-amber-50/40 border border-amber-200/80 hover:border-amber-200 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
               >
-                <div className="flex items-center space-x-2.5">
-                  <Activity className="w-4 h-4 text-amber-600" />
-                  <span>Daily Radar</span>
+                <div className="flex items-center space-x-2 min-w-0">
+                  <Activity className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="truncate">Daily Radar</span>
                 </div>
-                <span className="text-[11px] text-[#64748B] font-mono">{radarBadge}</span>
+                <span className="text-[10.5px] text-[#64748B] font-mono shrink-0">{radarBadge}</span>
               </button>
 
               <button
                 type="button"
                 onClick={onOpenEnrichment}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-amber-50/40 border border-amber-200/80 hover:border-amber-200 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
+                className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-amber-50/40 border border-amber-200/80 hover:border-amber-200 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
               >
-                <div className="flex items-center space-x-2.5">
+                <div className="flex items-center space-x-2 min-w-0">
                   {pendingQueueCount > 0 ? (
-                    <Loader2 className="w-4 h-4 text-amber-600 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 text-amber-600 animate-spin shrink-0" />
                   ) : (
-                    <Sparkles className="w-4 h-4 text-amber-600" />
+                    <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                   )}
-                  <span>Enrich Baseline</span>
+                  <span className="truncate">Enrich Baseline</span>
                 </div>
-                <span className="text-[11px] text-[#64748B] font-mono">
-                  {pendingQueueCount > 0 ? `${pendingQueueCount} Queued` : 'TAM Sync'}
+                <span className="text-[10.5px] text-[#64748B] font-mono shrink-0">
+                  {pendingQueueCount > 0 ? `${pendingQueueCount} Q` : 'TAM Sync'}
                 </span>
               </button>
 
               <button
                 type="button"
                 onClick={onOpenUpload}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 border border-amber-200/80 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
+                className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 border border-amber-200/80 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
               >
-                <div className="flex items-center space-x-2.5">
-                  <UploadCloud className="w-4 h-4 text-[#64748B]" />
-                  <span>Upload TAM CSV</span>
+                <div className="flex items-center space-x-2 min-w-0">
+                  <UploadCloud className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                  <span className="truncate">Upload TAM CSV</span>
                 </div>
-                <span className="text-[11px] text-[#64748B] font-mono">Import</span>
+                <span className="text-[10.5px] text-[#64748B] font-mono shrink-0">Import</span>
               </button>
             </div>
           </div>
