@@ -552,6 +552,13 @@ export async function executeDailyRadarScan(
     // Catch up older unclassified or missing-description ACTIVE jobs
     await backfillUnclassifiedJobsServer(20);
 
+    // Automatically refresh summary totals right after each completed radar sweep
+    try {
+      await supabase.rpc('refresh_metrics_summary', { p_client_id: null });
+    } catch {
+      // Non-blocking if metrics_summary isn't available yet
+    }
+
     const durationSec = Math.round((Date.now() - startTime) / 1000);
     const finishedAt = new Date().toISOString();
     const current = await getScheduleConfig();

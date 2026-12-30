@@ -275,7 +275,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
 
   const allPageSelected = jobs.length > 0 && jobs.every((j) => selectedIds.has(j.id));
   const effectiveExportsCount = exportsList.length > 0 ? exportsList.length : exportsCount ?? 0;
-  const resolvedTodayCount = todayCount ?? bucketCounts.today ?? 0;
 
   const activeFilterDot =
     filters.workplaceTypes.length +
@@ -304,6 +303,7 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
             {BUCKETS.map((b) => {
               const Icon = b.icon;
               const active = bucket === b.id;
+              const count = bucketCounts[b.id] ?? (b.id === 'today' ? todayCount ?? 0 : 0);
               return (
                 <button
                   key={b.id}
@@ -317,15 +317,13 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
                 >
                   <Icon className="w-3.5 h-3.5" />
                   <span>{b.label}</span>
-                  {b.id === 'today' && (
-                    <span
-                      className={`ml-1 px-1.5 py-0.2 text-[10px] font-mono font-bold rounded-full ${
-                        active ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#64748B]'
-                      }`}
-                    >
-                      {resolvedTodayCount.toLocaleString()}
-                    </span>
-                  )}
+                  <span
+                    className={`ml-1 px-1.5 py-0.2 text-[10px] font-bold rounded-full tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#64748B]'
+                    }`}
+                  >
+                    {count.toLocaleString()}
+                  </span>
                 </button>
               );
             })}

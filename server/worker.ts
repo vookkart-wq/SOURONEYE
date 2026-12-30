@@ -29,6 +29,7 @@ let activeStage2Jobs = 0;
 let activeStage2Rosters = 0;
 
 let _directQueueAvailable: boolean | null = null;
+let _directQueueDidWork = false;
 let _stage2JobsAvailable: boolean | null = null;
 let _stage2RostersAvailable: boolean | null = null;
 let _importsAvailable: boolean | null = null;
@@ -353,6 +354,7 @@ async function runDirectEnrichLoop(): Promise<void> {
       const rows = (claimed || []) as Array<{ id: string; attempts: number; name: string }>;
       if (rows.length > 0) {
         // Refill fast when work is flowing
+        _directQueueDidWork = true;
         delay = STAGE2_POLL_MS;
         rows.forEach((row, idx) => {
           activeDirect++;
@@ -377,6 +379,13 @@ async function runDirectEnrichLoop(): Promise<void> {
             activeDirect--;
           });
         });
+      } else if (_directQueueDidWork && activeDirect === 0) {
+        // Baseline enrichment batch just finished draining — refresh summary totals once
+        _directQueueDidWork = false;
+        const { error: refErr } = await supabase.rpc('refresh_metrics_summary', { p_client_id: null });
+        if (!refErr) {
+          console.log('[Worker] Baseline enrichment drained — refreshed metrics_summary automatically.');
+        }
       }
     }
   } catch (err: any) {

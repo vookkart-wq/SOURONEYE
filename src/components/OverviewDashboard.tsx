@@ -208,12 +208,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       {/* 24h Summary Freshness Strip + Manual Recount */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
         <div className="flex items-center gap-1.5">
-          <Clock className="w-3.5 h-3.5 text-amber-600" />
-          <span>
-            {metrics?.refreshedAt
-              ? `Summary counts updated ${formatRelativeTime(metrics.refreshedAt)} (auto-refreshes every 24h)`
-              : 'Summary counts refresh every 24h'}
-          </span>
+          {metrics?.refreshedAt && (
+            <>
+              <Clock className="w-3.5 h-3.5 text-amber-600" />
+              <span>Updated {formatRelativeTime(metrics.refreshedAt)}</span>
+            </>
+          )}
         </div>
         {isSuperAdmin && effectiveViewMode === 'admin' && (
           <button
@@ -241,11 +241,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <Building2 className="w-4 h-4 text-[#64748B] group-hover:text-amber-600 transition-colors" />
           </div>
           <div className="flex items-baseline justify-between gap-1.5">
-            <div className="text-2xl font-bold font-mono-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
+            <div className="text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
               {loading ? '…' : formatCompactNumber(activeCount)}
             </div>
             {!loading && totalTarget > 0 && (
-              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-full bg-amber-50/80 text-amber-600 border border-amber-200 shrink-0">
+              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-50/80 text-amber-600 border border-amber-200 shrink-0 tabular-nums">
                 {activePercent}%
               </span>
             )}
@@ -276,7 +276,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             </span>
             <Zap className="w-4 h-4 text-[#64748B] group-hover:text-amber-600 transition-colors" />
           </div>
-          <div className="text-2xl font-bold font-mono-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
+          <div className="text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
             {loading ? '…' : formatCompactNumber(metrics?.jobsToday || 0)}
           </div>
           <div className="text-[11px] text-[#64748B] mt-1.5 truncate">Posted in last 24h</div>
@@ -292,7 +292,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <span className="text-[11px] uppercase tracking-wider font-semibold">Past 7 Days</span>
             <Clock className="w-4 h-4 text-[#64748B] group-hover:text-amber-600 transition-colors" />
           </div>
-          <div className="text-2xl font-bold font-mono-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
+          <div className="text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
             {loading ? '…' : formatCompactNumber(metrics?.jobsWeek || 0)}
           </div>
           <div className="text-[11px] text-[#64748B] mt-1.5 truncate">Posted in last 7 days</div>
@@ -308,7 +308,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <span className="text-[11px] uppercase tracking-wider font-semibold">Stalled &gt; 30d</span>
             <Clock className="w-4 h-4 text-[#64748B] group-hover:text-amber-600 transition-colors" />
           </div>
-          <div className="text-2xl font-bold font-mono-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
+          <div className="text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
             {loading ? '…' : formatCompactNumber(metrics?.jobsOlder || 0)}
           </div>
           <div className="text-[11px] text-[#64748B] mt-1.5 truncate">Older than 30 days</div>
@@ -324,7 +324,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <span className="text-[11px] uppercase tracking-wider font-semibold">Total Signals</span>
             <Briefcase className="w-4 h-4 text-[#64748B] group-hover:text-amber-600 transition-colors" />
           </div>
-          <div className="text-2xl font-bold font-mono-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
+          <div className="text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
             {loading ? '…' : formatCompactNumber(metrics?.totalJobs || 0)}
           </div>
           <div className="text-[11px] text-[#64748B] mt-1.5 truncate">Total active jobs</div>
@@ -340,7 +340,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               <span className="text-[11px] uppercase tracking-wider font-semibold">People Monitored</span>
               <Users className="w-4 h-4 text-[#64748B] group-hover:text-amber-600 transition-colors" />
             </div>
-            <div className="text-2xl font-bold font-mono-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
+            <div className="text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
               {loading || loadingMonitoredPeople ? '…' : formatCompactNumber(displayedPeopleCount)}
             </div>
             <div className="text-[11px] text-[#64748B] mt-1.5 flex items-center justify-between truncate">
@@ -372,7 +372,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               </div>
             </div>
             <div
-              className={`text-2xl font-bold font-mono-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap ${
+              className={`text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap ${
                 selectedClientId ? 'cursor-pointer' : ''
               }`}
               onClick={() => selectedClientId && setIsEditScopeModalOpen(true)}

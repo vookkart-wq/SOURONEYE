@@ -29,8 +29,8 @@ import {
   fetchClients,
   fetchExportsList,
   fetchJobsList,
-  fetchRadarMetrics,
-  fetchTodayJobsCount
+  fetchRadarBucketCounts,
+  fetchRadarMetrics
 } from './services/dataService';
 import { apiJson } from './services/apiClient';
 import type {
@@ -213,6 +213,7 @@ export default function App() {
   const [todayJobsCount, setTodayJobsCount] = useState(0);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [jobSearch, setJobSearch] = useState('');
+  const [debouncedJobSearch, setDebouncedJobSearch] = useState('');
   const [jobPage, setJobPage] = useState(1);
   const [jobPageSize, setJobPageSize] = useState(25);
   const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(new Set());
@@ -330,6 +331,11 @@ export default function App() {
       .catch(() => {});
   }, [currentUser, selectedClientId]);
 
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedJobSearch(jobSearch), 250);
+    return () => clearTimeout(t);
+  }, [jobSearch]);
+
   const loadJobs = useCallback(() => {
     if (!currentUser || activeTab !== 'jobs') return;
     setJobsLoading(true);
@@ -337,21 +343,21 @@ export default function App() {
       fetchJobsList({
         bucket,
         clientId: selectedClientId,
-        search: jobSearch,
+        search: debouncedJobSearch,
         page: jobPage,
         pageSize: jobPageSize,
         filters
       }),
-      fetchTodayJobsCount(selectedClientId)
+      fetchRadarBucketCounts({ clientId: selectedClientId, search: debouncedJobSearch, filters })
     ])
-      .then(([listRes, todayCnt]) => {
+      .then(([listRes, countsRes]) => {
         setJobs(listRes.jobs);
         setJobsHasMore(listRes.hasMore);
-        setTodayJobsCount(todayCnt);
-        setBucketCounts((prev) => ({ ...prev, today: todayCnt }));
+        setBucketCounts(countsRes);
+        setTodayJobsCount(countsRes.today);
       })
       .finally(() => setJobsLoading(false));
-  }, [currentUser, activeTab, bucket, selectedClientId, jobSearch, jobPage, jobPageSize, filters]);
+  }, [currentUser, activeTab, bucket, selectedClientId, debouncedJobSearch, jobPage, jobPageSize, filters]);
 
   useEffect(() => {
     loadClients();

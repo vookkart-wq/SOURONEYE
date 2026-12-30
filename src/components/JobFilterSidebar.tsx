@@ -198,7 +198,7 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-[#D97706]" />
-                <span>Workplace Arrangement</span>
+                <span>Workplace</span>
               </span>
               {collapsedSections['workplace'] ? (
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
