@@ -5,9 +5,9 @@ import { requireSuperAdmin } from '../auth.ts';
 const UPSTREAM_TIMEOUT_MS = 30_000;
 
 const AI_ALLOWED_ROUTES: Array<{ method: string; pattern: RegExp }> = [
-  { method: 'POST', pattern: /^\/(?:v1\/)?chat\/completions\/?$/ },
+  { method: 'POST', pattern: /^\/(?:v1\/(?:openai\/)?)?chat\/completions\/?$/ },
   { method: 'POST', pattern: /^\/(?:v1\/)?decisions\/?$/ },
-  { method: 'GET', pattern: /^\/(?:v1\/)?models\/?$/ }
+  { method: 'GET', pattern: /^\/(?:v1\/(?:openai\/)?)?models\/?$/ }
 ];
 
 const LEADOCEAN_ALLOWED_ROUTES: Array<{ method: string; pattern: RegExp }> = [

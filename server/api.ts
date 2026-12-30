@@ -35,7 +35,7 @@ const DEFAULT_CASCADE_MODELS: Record<CascadePortalId, string> = {
   deepseek: 'deepseek-chat',
   openrouter: 'openai/gpt-6-luna',
   bitdeer: 'deepseek-ai/DeepSeek-V3',
-  deepinfra: 'meta-llama/Meta-Llama-3.1-70B-Instruct'
+  deepinfra: 'deepseek-ai/DeepSeek-V4.1-Flash-1214'
 };
 
 export interface AiCascadeTier {
@@ -207,6 +207,27 @@ app.get('/api/admin/ai-portals/status', requireSuperAdmin, (_req, res) => {
     reoon: { configured: !!env.REOON_API_KEY, displayMask: mask(env.REOON_API_KEY) },
     dataimpulse: { configured: !!env.DATAIMPULSE_PROXY, displayMask: env.DATAIMPULSE_PROXY ? 'Configured' : '' }
   });
+});
+
+// Non-secret active cascade tiers for any authenticated workspace user (hiring-team selection)
+app.get('/api/ai-portals/active-tiers', async (_req: AuthedRequest, res) => {
+  try {
+    const serverEnv = getServerEnv();
+    const supabase = getServiceSupabase();
+    const { data } = await supabase
+      .from('system_settings')
+      .select('value')
+      .eq('key', 'ai_priority_cascade')
+      .maybeSingle();
+    const sanitized = sanitizeCascadeForResponse(data?.value, serverEnv);
+    const active = (sanitized.tiers || [])
+      .filter((t) => t.enabled && t.configured)
+      .sort((a, b) => a.priority - b.priority)
+      .map((t) => ({ portal: t.portal, model: t.model, priority: t.priority }));
+    res.json({ tiers: active });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to read active AI tiers' });
+  }
 });
 
 // ─── Admin AI Priority Cascade & Portal Health Endpoints ─────────────────────

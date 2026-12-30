@@ -94,7 +94,8 @@ async function getServerAiCascadeTiers(): Promise<ServerCascadeTier[]> {
   };
 
   const defaults: ServerCascadeTier[] = [
-    { portal: 'openai', enabled: true, model: 'gpt-6-luna' },
+    { portal: 'deepinfra', enabled: Boolean(env.DEEPINFRA_API_KEY), model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214' },
+    { portal: 'openai', enabled: Boolean(env.OPENAI_API_KEY), model: 'gpt-6-luna' },
     { portal: 'deepseek', enabled: Boolean(env.DEEPSEEK_API_KEY), model: 'deepseek-chat' },
     { portal: 'openrouter', enabled: Boolean(env.OPENROUTER_API_KEY), model: 'openai/gpt-6-luna' }
   ];

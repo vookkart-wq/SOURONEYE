@@ -37,7 +37,7 @@ export const DEFAULT_MODELS: Record<AiPortalType, string> = {
   deepseek: 'deepseek-chat',
   openrouter: 'openai/gpt-6-luna',
   bitdeer: 'deepseek-ai/DeepSeek-V3',
-  deepinfra: 'meta-llama/Meta-Llama-3.1-70B-Instruct'
+  deepinfra: 'deepseek-ai/DeepSeek-V4.1-Flash-1214'
 };
 
 export async function fetchServerPortalsStatus() {
@@ -365,17 +365,21 @@ ${rosterLines}
 
   try {
     let cascadeTiers: Array<{ portal: AiPortalType; model: string }> = [
+      { portal: 'deepinfra', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214' },
       { portal: 'openai', model: 'gpt-6-luna' }
     ];
     try {
-      const cascade = await fetchAiPriorityCascade();
-      const enabled = (cascade?.tiers || [])
-        .filter((t: any) => t.enabled && t.configured !== false)
-        .sort((a: any, b: any) => (a.priority ?? a.tier ?? 99) - (b.priority ?? b.tier ?? 99))
-        .map((t: any) => ({ portal: t.portal as AiPortalType, model: t.model || DEFAULT_MODELS[t.portal as AiPortalType] }));
-      if (enabled.length > 0) cascadeTiers = enabled;
+      const activeRes = await apiJson<{ tiers: Array<{ portal: AiPortalType; model: string; priority: number }> }>(
+        '/api/ai-portals/active-tiers'
+      );
+      if (Array.isArray(activeRes?.tiers) && activeRes.tiers.length > 0) {
+        cascadeTiers = activeRes.tiers.map((t) => ({
+          portal: t.portal,
+          model: t.model || DEFAULT_MODELS[t.portal]
+        }));
+      }
     } catch {
-      // Non-admin or offline cascade fetch falls back cleanly to gpt-6-luna
+      // Fallback cleanly to default DeepInfra -> OpenAI order
     }
 
     let aiRes: AiChatResult | null = null;
