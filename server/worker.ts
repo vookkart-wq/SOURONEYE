@@ -4,6 +4,7 @@ import { enrichCompanyServer, hydrateAndClassifyJobOnServer } from './services/e
 import { scanCompanyRosterServer } from './services/leadOcean.ts';
 import { startBackgroundScheduler } from './services/radarEngine.ts';
 import { generateJobsExportCsv } from './services/exportService.ts';
+import { processTamImportFile, type TamImportRow } from './services/tamStreamIngest.ts';
 import type { BackgroundJobRecord } from '../shared/types.ts';
 
 const env = getServerEnv();
@@ -377,6 +378,30 @@ async function runDailyMaintenance(): Promise<void> {
   }
 }
 
+async function drainTamImports(): Promise<boolean> {
+  if (isShuttingDown) return false;
+  const supabase = getServiceSupabase();
+  const { data, error } = await supabase.rpc('claim_pending_tam_imports', {
+    p_worker_id: workerId,
+    p_limit: 1
+  });
+  if (error) {
+    if (!/could not find the function|does not exist/i.test(error.message)) {
+      console.warn('[Worker] claim_pending_tam_imports error:', error.message);
+    }
+    return false;
+  }
+  const rows = (data || []) as TamImportRow[];
+  if (rows.length === 0) return false;
+  activeInFlight++;
+  try {
+    await processTamImportFile(rows[0]);
+  } finally {
+    activeInFlight--;
+  }
+  return true;
+}
+
 async function drainBackgroundQueue(): Promise<boolean> {
   if (polling || isShuttingDown) return false;
   polling = true;
@@ -406,9 +431,10 @@ async function drainBackgroundQueue(): Promise<boolean> {
       if (jobs.length < WORKER_CONCURRENCY) break;
     }
 
+    const importAny = await drainTamImports();
     const directAny = await drainDirectCompanyQueue();
     const stage2Any = await drainStage2Pipelines();
-    processedAny = processedAny || directAny || stage2Any;
+    processedAny = processedAny || importAny || directAny || stage2Any;
   } catch (err: any) {
     console.warn('[Worker] Queue poll error:', err?.message);
   } finally {

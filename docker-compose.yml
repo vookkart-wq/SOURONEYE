@@ -9,6 +9,8 @@ services:
     command: npx tsx server/api.ts
     env_file: .env
     restart: unless-stopped
+    volumes:
+      - tam_uploads:/var/lib/souroneye/uploads
     expose:
       - "4000"
     healthcheck:
@@ -26,6 +28,8 @@ services:
     command: npx tsx server/worker.ts
     env_file: .env
     restart: unless-stopped
+    volumes:
+      - tam_uploads:/var/lib/souroneye/uploads
 
   web:
     build:
@@ -43,3 +47,6 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+volumes:
+  tam_uploads:

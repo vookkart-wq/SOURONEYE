@@ -1,11 +1,222 @@
-import { Router } from 'express';
+import fs from 'fs';
+import path from 'path';
+import express, { Router } from 'express';
 import { z } from 'zod';
 import { getServiceSupabase } from '../db.ts';
+import { getServerEnv } from '../env.ts';
 import { requireSuperAdmin, resolveScopedClientId, type AuthedRequest } from '../auth.ts';
 import { ingestTamCompaniesServer } from '../services/tamIngestion.ts';
 import { enrichCompanyServer } from '../services/enrichmentEngine.ts';
+import { hasDatabaseUrl } from '../pgClient.ts';
 
 export const tamRouter = Router();
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const UploadInitSchema = z.object({
+  clientId: z.string().uuid().nullable().optional(),
+  filename: z.string().trim().min(1).max(255),
+  fileSizeBytes: z.number().int().nonnegative().max(10 * 1024 * 1024 * 1024) // up to 10 GB
+});
+
+function ensureUploadDir(): string {
+  const dir = getServerEnv().TAM_UPLOAD_DIR || '/var/lib/souroneye/uploads';
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// ─── Server-Side Streaming CSV Upload Endpoints (Phase 3 COPY Pipeline) ──────
+tamRouter.post('/tam/uploads/init', async (req: AuthedRequest, res) => {
+  if (!hasDatabaseUrl()) {
+    res.status(503).json({ error: 'Server streaming upload requires DATABASE_URL in .env' });
+    return;
+  }
+  const parsed = UploadInitSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid upload init payload' });
+    return;
+  }
+
+  const clientId = resolveScopedClientId(req, parsed.data.clientId);
+  if (req.authUser?.role !== 'super_admin' && !clientId) {
+    res.status(403).json({ error: 'Client workspace required' });
+    return;
+  }
+
+  try {
+    const uploadDir = ensureUploadDir();
+    const safeBase = path.basename(parsed.data.filename).replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const supabase = getServiceSupabase();
+
+    const { data: created, error } = await supabase
+      .from('tam_imports')
+      .insert({
+        client_id: clientId,
+        created_by: req.authUser?.sub && UUID_RE.test(req.authUser.sub) ? req.authUser.sub : null,
+        filename: safeBase || 'tam_upload.csv',
+        file_path: 'pending',
+        file_size_bytes: parsed.data.fileSizeBytes,
+        status: 'uploading'
+      })
+      .select('id')
+      .single();
+
+    if (error || !created?.id) {
+      res.status(500).json({ error: error?.message || 'Failed to create upload session' });
+      return;
+    }
+
+    const filePath = path.join(uploadDir, `${created.id}.csv`);
+    await fs.promises.writeFile(filePath, Buffer.alloc(0));
+    await supabase.from('tam_imports').update({ file_path: filePath }).eq('id', created.id);
+
+    res.json({ success: true, uploadId: created.id, chunkSizeBytes: 8 * 1024 * 1024 });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to initialize upload' });
+  }
+});
+
+tamRouter.post(
+  '/tam/uploads/:id/chunk',
+  express.raw({ type: 'application/octet-stream', limit: '20mb' }),
+  async (req: AuthedRequest, res) => {
+    const uploadId = String(req.params.id || '').trim();
+    if (!UUID_RE.test(uploadId)) {
+      res.status(400).json({ error: 'Invalid upload ID' });
+      return;
+    }
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+      res.status(400).json({ error: 'Empty upload chunk' });
+      return;
+    }
+
+    const supabase = getServiceSupabase();
+    const { data: imp, error } = await supabase
+      .from('tam_imports')
+      .select('id, client_id, file_path, bytes_received, status')
+      .eq('id', uploadId)
+      .maybeSingle();
+
+    if (error || !imp) {
+      res.status(404).json({ error: 'Upload session not found' });
+      return;
+    }
+    if (req.authUser?.role !== 'super_admin' && imp.client_id !== req.authUser?.clientId) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    if (imp.status !== 'uploading') {
+      res.status(409).json({ error: `Upload is already ${imp.status}` });
+      return;
+    }
+
+    try {
+      await fs.promises.appendFile(imp.file_path, buf);
+      const nextBytes = Number(imp.bytes_received || 0) + buf.length;
+      await supabase
+        .from('tam_imports')
+        .update({ bytes_received: nextBytes, updated_at: new Date().toISOString() })
+        .eq('id', uploadId);
+      res.json({ success: true, bytesReceived: nextBytes });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to write chunk' });
+    }
+  }
+);
+
+tamRouter.post('/tam/uploads/:id/complete', async (req: AuthedRequest, res) => {
+  const uploadId = String(req.params.id || '').trim();
+  if (!UUID_RE.test(uploadId)) {
+    res.status(400).json({ error: 'Invalid upload ID' });
+    return;
+  }
+
+  const supabase = getServiceSupabase();
+  const { data: imp, error } = await supabase
+    .from('tam_imports')
+    .select('id, client_id, file_path, status')
+    .eq('id', uploadId)
+    .maybeSingle();
+
+  if (error || !imp) {
+    res.status(404).json({ error: 'Upload session not found' });
+    return;
+  }
+  if (req.authUser?.role !== 'super_admin' && imp.client_id !== req.authUser?.clientId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  if (imp.status !== 'uploading') {
+    res.json({ success: true, uploadId, status: imp.status });
+    return;
+  }
+
+  try {
+    const stat = await fs.promises.stat(imp.file_path);
+    await supabase
+      .from('tam_imports')
+      .update({
+        status: 'queued',
+        bytes_received: stat.size,
+        file_size_bytes: stat.size,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', uploadId);
+    res.json({ success: true, uploadId, status: 'queued', fileSizeBytes: stat.size });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Uploaded file not found on server' });
+  }
+});
+
+tamRouter.get('/tam/uploads/:id', async (req: AuthedRequest, res) => {
+  const uploadId = String(req.params.id || '').trim();
+  if (!UUID_RE.test(uploadId)) {
+    res.status(400).json({ error: 'Invalid upload ID' });
+    return;
+  }
+  const supabase = getServiceSupabase();
+  const { data: imp, error } = await supabase
+    .from('tam_imports')
+    .select(
+      'id, client_id, filename, file_size_bytes, bytes_received, status, processed_rows, total_rows, created_count, reused_count, linked_count, skipped_blacklisted, skipped_invalid, error_message, started_at, finished_at, created_at, updated_at'
+    )
+    .eq('id', uploadId)
+    .maybeSingle();
+
+  if (error || !imp) {
+    res.status(404).json({ error: 'Upload session not found' });
+    return;
+  }
+  if (req.authUser?.role !== 'super_admin' && imp.client_id !== req.authUser?.clientId) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  res.json({ import: imp });
+});
+
+tamRouter.get('/tam/uploads', async (req: AuthedRequest, res) => {
+  const clientId = resolveScopedClientId(req, req.query.clientId as string | undefined);
+  if (req.authUser?.role !== 'super_admin' && !clientId) {
+    res.status(403).json({ error: 'Client workspace required' });
+    return;
+  }
+  const supabase = getServiceSupabase();
+  let q = supabase
+    .from('tam_imports')
+    .select(
+      'id, client_id, filename, file_size_bytes, bytes_received, status, processed_rows, total_rows, created_count, reused_count, linked_count, skipped_blacklisted, skipped_invalid, error_message, created_at, finished_at'
+    )
+    .order('created_at', { ascending: false })
+    .limit(10);
+  if (clientId) q = q.eq('client_id', clientId);
+  const { data, error } = await q;
+  if (error) {
+    res.status(500).json({ error: error.message });
+    return;
+  }
+  res.json({ imports: data || [] });
+});
 
 const TamIngestSchema = z.object({
   clientId: z.string().uuid().nullable().optional(),

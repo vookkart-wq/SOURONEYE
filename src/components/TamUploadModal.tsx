@@ -1,8 +1,7 @@
-import React, { useRef, useState } from 'react';
-import Papa from 'papaparse';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, Loader2, RotateCcw, UploadCloud, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { apiJson } from '@/services/apiClient';
+import { apiFetch, apiJson } from '@/services/apiClient';
 import type { Client } from '@shared/types';
 
 interface TamUploadModalProps {
@@ -13,23 +12,27 @@ interface TamUploadModalProps {
   onSuccess: () => void;
 }
 
-function detectColumns(headers: string[]) {
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-  let nameCol: string | undefined;
-  let domainCol: string | undefined;
-  let linkedinCol: string | undefined;
-  let headcountCol: string | undefined;
+interface TamImportStatus {
+  id: string;
+  filename: string;
+  file_size_bytes: number;
+  bytes_received: number;
+  status: 'uploading' | 'queued' | 'processing' | 'completed' | 'failed';
+  processed_rows: number;
+  total_rows: number;
+  created_count: number;
+  reused_count: number;
+  linked_count: number;
+  skipped_blacklisted: number;
+  skipped_invalid: number;
+  error_message?: string | null;
+}
 
-  for (const h of headers) {
-    const nh = norm(h);
-    if (!linkedinCol && (nh.includes('linkedin') || nh.includes('companylinkedin'))) linkedinCol = h;
-    else if (!domainCol && (nh.includes('domain') || nh.includes('website') || nh === 'url' || nh === 'web'))
-      domainCol = h;
-    else if (!headcountCol && (nh.includes('employee') || nh.includes('headcount') || nh.includes('size')))
-      headcountCol = h;
-    else if (!nameCol && (nh.includes('company') || nh.includes('name') || nh.includes('organization'))) nameCol = h;
-  }
-  return { nameCol, domainCol, linkedinCol, headcountCol };
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0 B';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export const TamUploadModal: React.FC<TamUploadModalProps> = ({
@@ -41,46 +44,64 @@ export const TamUploadModal: React.FC<TamUploadModalProps> = ({
 }) => {
   const [targetClientId, setTargetClientId] = useState<string>(defaultClientId || clients[0]?.id || '');
   const [file, setFile] = useState<File | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [progress, setProgress] = useState({
-    sent: 0,
-    total: 0,
-    existingLinked: 0,
-    newQueued: 0,
-    created: 0,
-    reused: 0,
-    linked: 0,
-    skippedBlacklisted: 0
-  });
-  const [doneSummary, setDoneSummary] = useState<{
-    existingLinked: number;
-    newQueued: number;
-    created: number;
-    reused: number;
-    linked: number;
-    skippedBlacklisted: number;
-    total: number;
-  } | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'uploading' | 'processing' | 'completed' | 'failed'>('idle');
+  const [uploadBytes, setUploadBytes] = useState({ sent: 0, total: 0 });
+  const [activeImport, setActiveImport] = useState<TamImportStatus | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    };
+  }, []);
 
   if (!isOpen) return null;
 
-  const handleReset = () => {
-    setFile(null);
-    setDoneSummary(null);
-    setProgress({
-      sent: 0,
-      total: 0,
-      existingLinked: 0,
-      newQueued: 0,
-      created: 0,
-      reused: 0,
-      linked: 0,
-      skippedBlacklisted: 0
-    });
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
+  const stopPolling = () => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
+  };
+
+  const handleReset = () => {
+    stopPolling();
+    setFile(null);
+    setPhase('idle');
+    setUploadBytes({ sent: 0, total: 0 });
+    setActiveImport(null);
+    setErrorMessage(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const startPollingImport = (uploadId: string) => {
+    stopPolling();
+    const tick = async () => {
+      try {
+        const res = await apiJson<{ import: TamImportStatus }>(`/api/tam/uploads/${uploadId}`);
+        const imp = res.import;
+        setActiveImport(imp);
+        if (imp.status === 'completed') {
+          stopPolling();
+          setPhase('completed');
+          onSuccess();
+          toast.success(
+            `Import complete: ${imp.created_count.toLocaleString()} new, ${imp.reused_count.toLocaleString()} reused`
+          );
+        } else if (imp.status === 'failed') {
+          stopPolling();
+          setPhase('failed');
+          setErrorMessage(imp.error_message || 'Server import failed');
+          toast.error(imp.error_message || 'Server import failed');
+        }
+      } catch {
+        // non-blocking transient poll blip
+      }
+    };
+    tick();
+    pollTimerRef.current = setInterval(tick, 2000);
   };
 
   const handleUpload = async () => {
@@ -89,250 +110,251 @@ export const TamUploadModal: React.FC<TamUploadModalProps> = ({
       return;
     }
 
-    setSubmitting(true);
-    setDoneSummary(null);
+    setPhase('uploading');
+    setErrorMessage(null);
+    setUploadBytes({ sent: 0, total: file.size });
+    setActiveImport(null);
+
     try {
-      const parsed = await new Promise<Papa.ParseResult<Record<string, string>>>((resolve, reject) => {
-        Papa.parse(file, {
-          header: true,
-          skipEmptyLines: true,
-          complete: resolve,
-          error: reject
-        });
+      const initRes = await apiJson<{
+        success: boolean;
+        uploadId: string;
+        chunkSizeBytes?: number;
+      }>('/api/tam/uploads/init', {
+        method: 'POST',
+        body: JSON.stringify({
+          clientId: targetClientId || null,
+          filename: file.name,
+          fileSizeBytes: file.size
+        })
       });
 
-      const rows = parsed.data || [];
-      if (rows.length === 0) {
-        toast.error('CSV file is empty');
-        setSubmitting(false);
-        return;
-      }
+      const uploadId = initRes.uploadId;
+      const chunkSize = initRes.chunkSizeBytes || 8 * 1024 * 1024;
+      let offset = 0;
 
-      const headers = parsed.meta.fields || Object.keys(rows[0] || {});
-      const cols = detectColumns(headers);
-
-      const mapped = rows.map((r) => ({
-        name: cols.nameCol ? r[cols.nameCol] : r.Company || r.name || '',
-        domain: cols.domainCol ? r[cols.domainCol] : r.Domain || r.domain || r.website || '',
-        linkedin_url: cols.linkedinCol ? r[cols.linkedinCol] : r.LinkedIn || r.linkedin_url || '',
-        employee_range: cols.headcountCol ? r[cols.headcountCol] : r.Employees || r.employee_range || ''
-      }));
-
-      const CHUNK = 2000;
-      let existingLinked = 0;
-      let newQueued = 0;
-      let created = 0;
-      let reused = 0;
-      let linked = 0;
-      let skippedBlacklisted = 0;
-
-      setProgress({
-        sent: 0,
-        total: mapped.length,
-        existingLinked: 0,
-        newQueued: 0,
-        created: 0,
-        reused: 0,
-        linked: 0,
-        skippedBlacklisted: 0
-      });
-
-      for (let i = 0; i < mapped.length; i += CHUNK) {
-        const slice = mapped.slice(i, i + CHUNK);
-        const res = await apiJson<{
-          existingLinked?: number;
-          newQueued?: number;
-          created?: number;
-          reused?: number;
-          linked?: number;
-          skippedBlacklisted?: number;
-        }>('/api/tam/ingest', {
+      while (offset < file.size) {
+        const slice = file.slice(offset, offset + chunkSize);
+        const res = await apiFetch(`/api/tam/uploads/${uploadId}/chunk`, {
           method: 'POST',
-          body: JSON.stringify({
-            clientId: targetClientId || null,
-            rows: slice
-          })
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: slice
         });
-        existingLinked += res.existingLinked || 0;
-        newQueued += res.newQueued || 0;
-        created += res.created ?? res.newQueued ?? 0;
-        reused += res.reused ?? res.existingLinked ?? 0;
-        linked += res.linked || 0;
-        skippedBlacklisted += res.skippedBlacklisted || 0;
-
-        setProgress({
-          sent: Math.min(i + CHUNK, mapped.length),
-          total: mapped.length,
-          existingLinked,
-          newQueued,
-          created,
-          reused,
-          linked,
-          skippedBlacklisted
-        });
+        if (!res.ok) {
+          const text = await res.text();
+          let msg = `Chunk upload failed (HTTP ${res.status})`;
+          try {
+            msg = JSON.parse(text)?.error || msg;
+          } catch {}
+          throw new Error(msg);
+        }
+        offset += slice.size;
+        setUploadBytes({ sent: offset, total: file.size });
       }
 
-      setDoneSummary({
-        existingLinked,
-        newQueued,
-        created,
-        reused,
-        linked,
-        skippedBlacklisted,
-        total: mapped.length
-      });
-      toast.success(
-        `TAM ingested: ${reused} reused, ${created} created, ${linked} linked${
-          skippedBlacklisted > 0 ? `, ${skippedBlacklisted} blacklisted skipped` : ''
-        }.`
-      );
-      onSuccess();
+      await apiJson(`/api/tam/uploads/${uploadId}/complete`, { method: 'POST' });
+      setPhase('processing');
+      toast.success('File uploaded — server is importing via Postgres COPY (safe to close this window)');
+      startPollingImport(uploadId);
     } catch (err: any) {
+      setPhase('failed');
+      setErrorMessage(err?.message || 'TAM upload failed');
       toast.error(err?.message || 'TAM upload failed');
-    } finally {
-      setSubmitting(false);
     }
   };
 
+  const uploadPercent =
+    uploadBytes.total > 0 ? Math.min(100, Math.round((uploadBytes.sent / uploadBytes.total) * 100)) : 0;
+  const isBusy = phase === 'uploading' || phase === 'processing';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
-      <div className="w-full max-w-xl bg-white rounded-2xl border border-amber-200 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg bg-white rounded-2xl border border-amber-200 shadow-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-amber-100 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <UploadCloud className="w-5 h-5 text-amber-600" />
-            <h2 className="text-sm font-bold text-slate-900">Upload Target Account Market (TAM CSV)</h2>
+            <h2 className="text-sm font-bold text-slate-900">Upload Target Account List (CSV)</h2>
           </div>
           <button
             type="button"
-            disabled={submitting}
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-700 cursor-pointer disabled:opacity-40"
+            onClick={() => {
+              stopPolling();
+              onClose();
+            }}
+            className="text-slate-400 hover:text-slate-700 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-4 text-xs">
-          <div className="rounded-xl bg-amber-50/70 border border-amber-200 p-3.5 text-amber-950 leading-relaxed">
-            <strong>1-Step Smart Ingestion:</strong> Companies already in the Master Database are linked to this client
-            <strong> instantly at 0 scraping cost</strong>. Blacklisted (404) domains are skipped automatically, and
-            brand-new companies are queued on the server for LinkedIn enrichment &amp; job scanning.
-          </div>
+        <div className="p-6 space-y-4">
+          {clients.length > 0 && (
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">Target Client Workspace</label>
+              <select
+                value={targetClientId}
+                onChange={(e) => setTargetClientId(e.target.value)}
+                disabled={isBusy}
+                className="w-full rounded-xl border border-amber-200 px-3 py-2 text-xs bg-white disabled:opacity-60"
+              >
+                <option value="">Master Pool Only (No Client Link)</option>
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1.5">Assign to Client Workspace</label>
-            <select
-              value={targetClientId}
-              disabled={submitting}
-              onChange={(e) => setTargetClientId(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-amber-500"
-            >
-              <option value="">Master Pool Only (No Client Link)</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <label className="block border-2 border-dashed border-amber-300 hover:border-amber-500 rounded-2xl p-6 text-center cursor-pointer bg-amber-50/20">
+          <div
+            onClick={() => !isBusy && fileInputRef.current?.click()}
+            className={`border-2 border-dashed border-amber-300 rounded-2xl p-6 text-center transition-colors ${
+              isBusy ? 'bg-amber-50/30 opacity-75 cursor-default' : 'cursor-pointer hover:bg-amber-50/50'
+            }`}
+          >
             <input
               ref={fileInputRef}
               type="file"
               accept=".csv,text/csv"
               className="hidden"
-              disabled={submitting}
               onChange={(e) => {
                 setFile(e.target.files?.[0] || null);
-                setDoneSummary(null);
+                setPhase('idle');
+                setActiveImport(null);
+                setErrorMessage(null);
               }}
             />
             <FileSpreadsheet className="w-8 h-8 text-amber-600 mx-auto mb-2" />
-            <div className="font-semibold text-slate-800">
-              {file ? file.name : 'Click to select CSV (Company Name, Domain, LinkedIn URL)'}
-            </div>
-            <div className="text-[11px] text-slate-500 mt-1">
-              {file ? `${(file.size / 1024).toFixed(1)} KB ready` : 'Columns are detected automatically'}
-            </div>
-          </label>
+            {file ? (
+              <div className="text-xs">
+                <div className="font-bold text-slate-900">{file.name}</div>
+                <div className="text-slate-500">{formatBytes(file.size)} selected</div>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-600">
+                <span className="font-semibold text-amber-700">Click to select CSV</span> (supports 100k–10M rows)
+                <div className="text-[11px] text-slate-400 mt-1">
+                  Streamed straight to server + bulk Postgres COPY (never crashes your browser)
+                </div>
+              </div>
+            )}
+          </div>
 
-          {submitting && (
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5">
-              <div className="flex items-center justify-between font-medium text-slate-700">
+          {phase === 'uploading' && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-2 text-xs">
+              <div className="flex justify-between font-mono text-amber-900">
                 <span className="flex items-center gap-1.5">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
-                  Uploading &amp; deduplicating…
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Uploading file to server…
                 </span>
-                <span className="font-mono">
-                  {progress.sent.toLocaleString()} / {progress.total.toLocaleString()}
+                <span>
+                  {formatBytes(uploadBytes.sent)} / {formatBytes(uploadBytes.total)} ({uploadPercent}%)
                 </span>
               </div>
-              <div className="text-[11px] text-slate-500">
-                Reused: {progress.reused} · Created: {progress.created} · Linked: {progress.linked} · Skipped
-                blacklisted: {progress.skippedBlacklisted}
+              <div className="w-full h-2 bg-amber-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-amber-600 transition-all duration-200"
+                  style={{ width: `${uploadPercent}%` }}
+                />
+              </div>
+              <div className="text-[11px] text-amber-800">Keep this window open until upload reaches 100%.</div>
+            </div>
+          )}
+
+          {phase === 'processing' && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between font-mono text-amber-900">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  {activeImport?.status === 'queued'
+                    ? 'Queued on server worker…'
+                    : 'Streaming into Postgres via COPY…'}
+                </span>
+                <span>{(activeImport?.processed_rows || 0).toLocaleString()} rows</span>
+              </div>
+              <div className="text-[11px] text-amber-800">
+                File upload is complete! <strong>Safe to close this window</strong> — the server will finish importing
+                and enriching in the background.
               </div>
             </div>
           )}
 
-          {doneSummary && (
-            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 space-y-2.5 text-emerald-900">
-              <div className="flex items-center gap-2 font-bold">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                <span>TAM Import Complete ({doneSummary.total.toLocaleString()} rows)</span>
+          {phase === 'failed' && errorMessage && (
+            <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-800">
+              {errorMessage}
+            </div>
+          )}
+
+          {phase === 'completed' && activeImport && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 space-y-2 text-xs text-emerald-900">
+              <div className="flex items-center gap-1.5 font-bold">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span>Import Complete — {activeImport.total_rows.toLocaleString()} rows processed</span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-                <div className="bg-white rounded-lg border border-emerald-200/80 p-2">
-                  <div className="font-mono font-bold text-slate-900">{doneSummary.created.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-500">Created</div>
-                </div>
-                <div className="bg-white rounded-lg border border-emerald-200/80 p-2">
-                  <div className="font-mono font-bold text-slate-900">{doneSummary.reused.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-500">Reused (0 Cost)</div>
-                </div>
-                <div className="bg-white rounded-lg border border-emerald-200/80 p-2">
-                  <div className="font-mono font-bold text-amber-700">{doneSummary.linked.toLocaleString()}</div>
-                  <div className="text-[10px] text-slate-500">Linked to TAM</div>
-                </div>
-                <div className="bg-white rounded-lg border border-emerald-200/80 p-2">
-                  <div className="font-mono font-bold text-slate-600">
-                    {doneSummary.skippedBlacklisted.toLocaleString()}
-                  </div>
-                  <div className="text-[10px] text-slate-500">Blacklisted Skipped</div>
-                </div>
+              <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                <div>Created (New): {activeImport.created_count.toLocaleString()}</div>
+                <div>Reused (Free): {activeImport.reused_count.toLocaleString()}</div>
+                <div>Linked to Client: {activeImport.linked_count.toLocaleString()}</div>
+                <div>Skipped (404/Invalid): {(activeImport.skipped_blacklisted + activeImport.skipped_invalid).toLocaleString()}</div>
+              </div>
+              <div className="text-[11px] text-emerald-800">
+                New companies enter the direct enrichment queue automatically — zero browser wait.
               </div>
             </div>
           )}
-        </div>
 
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            disabled={submitting || (!file && !doneSummary)}
-            onClick={handleReset}
-            className="text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Upload Another File</span>
-          </button>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              {doneSummary ? 'Done' : 'Close'}
-            </button>
-            <button
-              type="button"
-              disabled={!file || submitting}
-              onClick={handleUpload}
-              className="px-4 py-2 rounded-xl btn-amber-primary text-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-            >
-              {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
-              <span>Ingest TAM</span>
-            </button>
+          <div className="flex justify-end gap-2 pt-2">
+            {phase === 'completed' || phase === 'failed' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="px-4 py-2 rounded-xl border border-amber-200 text-xs font-semibold text-amber-800 hover:bg-amber-50 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Upload Another CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopPolling();
+                    onClose();
+                  }}
+                  className="px-4 py-2 rounded-xl btn-amber-primary text-xs cursor-pointer"
+                >
+                  Done
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopPolling();
+                    onClose();
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  {phase === 'processing' ? 'Run in Background' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!file || isBusy}
+                  onClick={handleUpload}
+                  className="px-4 py-2 rounded-xl btn-amber-primary text-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+                  <span>
+                    {phase === 'uploading'
+                      ? `Uploading ${uploadPercent}%…`
+                      : phase === 'processing'
+                      ? 'Importing on Server…'
+                      : 'Upload & Import'}
+                  </span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
