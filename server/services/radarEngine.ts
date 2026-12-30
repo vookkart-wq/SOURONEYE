@@ -202,7 +202,7 @@ function extractLinkedInVanitySlug(url?: string | null): string | null {
 
 async function scanBatchIds(
   numericIds: string[],
-  maxPages = 5,
+  maxPages = 100,
   lookbackSec = 86400
 ): Promise<{ jobs: ParsedSearchJob[]; hitCap: boolean; hadError: boolean }> {
   const pageSize = 10;
@@ -236,12 +236,16 @@ async function scanBatchIds(
     if (!res.body) break;
     const pageJobs = parseBatchJobsHtml(res.body);
     if (pageJobs.length === 0) break;
+    let newOnPage = 0;
     for (const j of pageJobs) {
       if (!seen.has(j.jobId)) {
         seen.add(j.jobId);
         jobs.push(j);
+        newOnPage++;
       }
     }
+    // Guard against LinkedIn repeating already-seen pages near pagination limits
+    if (newOnPage === 0) break;
     if (pageJobs.length < pageSize) break;
     if (p === maxPages - 1) hitCap = true;
   }
@@ -254,13 +258,13 @@ async function scanBatchAdaptive(
   lookbackSec: number,
   depth = 0
 ): Promise<{ jobs: ParsedSearchJob[]; hadError: boolean }> {
-  const res = await scanBatchIds(numericIds, 5, lookbackSec);
+  const res = await scanBatchIds(numericIds, 100, lookbackSec);
   const merged = new Map<string, ParsedSearchJob>();
   for (const j of res.jobs) merged.set(j.jobId, j);
   let hadError = res.hadError;
 
-  if (res.hitCap && numericIds.length > 2 && depth < 2) {
-    const chunkSize = depth === 0 ? 10 : 2;
+  if (res.hitCap && numericIds.length > 1 && depth < 3) {
+    const chunkSize = depth === 0 ? 10 : depth === 1 ? 2 : 1;
     for (let s = 0; s < numericIds.length; s += chunkSize) {
       const subIds = numericIds.slice(s, s + chunkSize);
       const subRes = await scanBatchAdaptive(subIds, lookbackSec, depth + 1);
@@ -306,7 +310,7 @@ export async function backfillUnclassifiedJobsServer(max = 20): Promise<number> 
  * 1M-Company Ready Daily Radar Engine:
  * - Cursor-based keyset pagination (never loads 1M rows into RAM)
  * - Concurrent worker pool (default 15 parallel 50-ID batches via DataImpulse)
- * - Adaptive batch splitting if a 50-ID batch hits LinkedIn's 50-result cap
+ * - Adaptive batch splitting (50 -> 10 -> 2 -> 1) only if a 50-ID batch hits LinkedIn's 1,000-result ceiling
  * - Stage 2 targeted hydration, gpt-6-luna classification (concurrency 5), and LeadOcean roster (respecting cooldown locks)
  * - Checkpoints progress in radar_sweep_runs & runs backfillUnclassifiedJobsServer(20)
  */

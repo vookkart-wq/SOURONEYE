@@ -318,10 +318,11 @@ export async function enrichCompanyServer(
       return { success: false, jobsFound: 0, error: 'Could not extract numeric LinkedIn Company ID' };
     }
 
-    // Baseline full open job scan (Worldwide geoId=92000000, up to 3 pages / 30 active jobs across all buckets)
+    // Baseline full open job scan (Worldwide geoId=92000000, no date filter, up to LinkedIn's ~1,000-result ceiling)
+    const MAX_BASELINE_PAGES = 100;
     const parsedJobs: ReturnType<typeof parseBatchJobsHtml> = [];
     const seenJobIds = new Set<string>();
-    for (let page = 0; page < 3; page++) {
+    for (let page = 0; page < MAX_BASELINE_PAGES; page++) {
       const jobsUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericId}&geoId=92000000&sortBy=DD&start=${page * 10}`;
       const jobsRes = await fetchWithProxyRetry(
         jobsUrl,
@@ -332,12 +333,16 @@ export async function enrichCompanyServer(
       if (jobsRes.status !== 200 || !jobsRes.body) break;
       const items = parseBatchJobsHtml(jobsRes.body);
       if (items.length === 0) break;
+      let newOnPage = 0;
       for (const item of items) {
         if (!seenJobIds.has(item.jobId)) {
           seenJobIds.add(item.jobId);
           parsedJobs.push(item);
+          newOnPage++;
         }
       }
+      // Guard against LinkedIn repeating already-seen pages near pagination limits
+      if (newOnPage === 0) break;
       if (items.length < 10) break;
     }
 
