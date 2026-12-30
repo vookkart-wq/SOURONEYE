@@ -278,19 +278,73 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
   }
 
   const summaryKey = clientId || 'global';
-  const { data: summaryRow, error: summaryErr } = await supabase
-    .from('metrics_summary')
-    .select('pending_enrichment_companies, enriching_companies, failed_companies, refreshed_at')
-    .eq('scope_key', summaryKey)
-    .maybeSingle();
+  const enrichingQ = clientId
+    ? supabase
+        .from('master_companies')
+        .select('id, name, status, updated_at, client_tams!inner(client_id)', { count: 'exact' })
+        .eq('client_tams.client_id', clientId)
+        .eq('status', 'enriching')
+        .order('updated_at', { ascending: false })
+        .limit(20)
+    : supabase
+        .from('master_companies')
+        .select('id, name, status, updated_at', { count: 'exact' })
+        .eq('status', 'enriching')
+        .order('updated_at', { ascending: false })
+        .limit(20);
 
-  if (!summaryErr && summaryRow) {
+  const recentQ = clientId
+    ? supabase
+        .from('master_companies')
+        .select('id, name, status, error_message, active_jobs_count, contacts_count, updated_at, client_tams!inner(client_id)')
+        .eq('client_tams.client_id', clientId)
+        .in('status', ['active_pool', 'failed', 'blacklisted'])
+        .order('updated_at', { ascending: false })
+        .limit(25)
+    : supabase
+        .from('master_companies')
+        .select('id, name, status, error_message, active_jobs_count, contacts_count, updated_at')
+        .in('status', ['active_pool', 'failed', 'blacklisted'])
+        .order('updated_at', { ascending: false })
+        .limit(25);
+
+  const [summaryRes, enrichingLiveRes, recentRes] = await Promise.all([
+    supabase
+      .from('metrics_summary')
+      .select('active_pool_companies, pending_enrichment_companies, enriching_companies, failed_companies, blacklisted_companies, refreshed_at')
+      .eq('scope_key', summaryKey)
+      .maybeSingle(),
+    enrichingQ,
+    recentQ
+  ]);
+
+  const liveEnrichingRows = (enrichingLiveRes.data || []).map((r: any) => ({
+    id: r.id,
+    name: r.name,
+    status: r.status,
+    updated_at: r.updated_at
+  }));
+  const liveRecentRows = (recentRes.data || []).map((r: any) => ({
+    id: r.id,
+    name: r.name,
+    status: r.status,
+    error_message: r.error_message || null,
+    active_jobs_count: Number(r.active_jobs_count) || 0,
+    contacts_count: Number(r.contacts_count) || 0,
+    updated_at: r.updated_at
+  }));
+
+  if (!summaryRes.error && summaryRes.data) {
     res.json({
       jobs: data || [],
-      pendingCompanies: Number(summaryRow.pending_enrichment_companies) || 0,
-      enrichingCompanies: Number(summaryRow.enriching_companies) || 0,
-      failedCompanies: Number(summaryRow.failed_companies) || 0,
-      countsRefreshedAt: summaryRow.refreshed_at || null
+      enrichingRows: liveEnrichingRows,
+      recentRows: liveRecentRows,
+      activeCompanies: Number(summaryRes.data.active_pool_companies) || 0,
+      pendingCompanies: Number(summaryRes.data.pending_enrichment_companies) || 0,
+      enrichingCompanies: enrichingLiveRes.count ?? liveEnrichingRows.length,
+      failedCompanies: Number(summaryRes.data.failed_companies) || 0,
+      blacklistedCompanies: Number(summaryRes.data.blacklisted_companies) || 0,
+      countsRefreshedAt: summaryRes.data.refreshed_at || null
     });
     return;
   }
@@ -308,9 +362,8 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
           .select('id', { count: 'exact', head: true })
           .in('status', statuses);
 
-  const [pendingRes, enrichingRes, failedRes] = await Promise.all([
+  const [pendingRes, failedRes] = await Promise.all([
     makeStatusCountQuery(['pending_enrichment']),
-    makeStatusCountQuery(['enriching']),
     makeStatusCountQuery(['failed'])
   ]);
 
@@ -321,9 +374,13 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
 
   res.json({
     jobs: data || [],
+    enrichingRows: liveEnrichingRows,
+    recentRows: liveRecentRows,
+    activeCompanies: 0,
     pendingCompanies: pendingRes.count || 0,
-    enrichingCompanies: enrichingRes.count || 0,
+    enrichingCompanies: enrichingLiveRes.count ?? liveEnrichingRows.length,
     failedCompanies: failedRes.count || 0,
+    blacklistedCompanies: 0,
     countsRefreshedAt: null
   });
 });
