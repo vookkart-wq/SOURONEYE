@@ -3,26 +3,20 @@ import {
   ArrowRight,
   Briefcase,
   Building2,
-  Check,
   Clock,
-  Edit3,
   ExternalLink,
   MapPin,
   Pause,
   Play,
   RefreshCw,
   ShieldCheck,
-  Users,
-  X,
   Zap
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   fetchJobsList,
   fetchTopHiringAccountsList,
-  getMonitoredPeopleCount,
-  recountMetricsSummary,
-  updateMonitoredPeopleCount
+  recountMetricsSummary
 } from '@/services/dataService';
 import type { MasterCompany, MasterJob, RadarBucket, RadarMetrics } from '@shared/types';
 import { formatCompactNumber, formatRelativeTime } from '@shared/dateUtils';
@@ -69,16 +63,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollPosRef = useRef<number>(0);
 
-  const [monitoredPeople, setMonitoredPeople] = useState<{
-    count: number;
-    companyCount: number;
-    lastRefreshedAt?: string;
-  } | null>(null);
-  const [loadingMonitoredPeople, setLoadingMonitoredPeople] = useState(false);
-  const [isEditScopeModalOpen, setIsEditScopeModalOpen] = useState(false);
-  const [editPeopleVal, setEditPeopleVal] = useState(0);
-  const [editCompanyVal, setEditCompanyVal] = useState(0);
-  const [savingScope, setSavingScope] = useState(false);
   const [recounting, setRecounting] = useState(false);
 
   const handleRecount = async () => {
@@ -108,15 +92,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         if (scrollRef.current) scrollRef.current.scrollTop = 0;
       })
       .finally(() => setLoadingJobs(false));
-
-    setLoadingMonitoredPeople(true);
-    getMonitoredPeopleCount(selectedClientId)
-      .then((res) => {
-        setMonitoredPeople(res);
-        setEditPeopleVal(res.count || 1238424);
-        setEditCompanyVal(res.companyCount || 1333);
-      })
-      .finally(() => setLoadingMonitoredPeople(false));
   }, [selectedClientId]);
 
   useEffect(() => {
@@ -171,37 +146,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     return () => cancelAnimationFrame(animationId);
   }, [shouldScroll, recentJobs]);
 
-  const handleSaveScope = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!selectedClientId) {
-      toast.error('Select a specific client workspace in the sidebar to edit its Monitored Scope counter');
-      return;
-    }
-    setSavingScope(true);
-    try {
-      await updateMonitoredPeopleCount(selectedClientId, Number(editPeopleVal), Number(editCompanyVal));
-      setMonitoredPeople({
-        count: Number(editPeopleVal),
-        companyCount: Number(editCompanyVal),
-        lastRefreshedAt: new Date().toISOString()
-      });
-      setIsEditScopeModalOpen(false);
-      toast.success(`Updated monitored scope counter to ${Number(editPeopleVal).toLocaleString()}`);
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to update scope');
-    } finally {
-      setSavingScope(false);
-    }
-  };
-
   const activeCount = metrics?.activePoolCompanies ?? 0;
   const totalTarget = selectedClientId
     ? metrics?.clientTamCompanies ?? 0
     : metrics?.totalMasterCompanies ?? 0;
   const activePercent = totalTarget > 0 ? Math.round((activeCount / totalTarget) * 100) : 0;
-
-  const displayedPeopleCount = monitoredPeople?.count ?? 0;
-  const displayedScopeCompanies = monitoredPeople?.companyCount ?? 0;
 
   return (
     <div className="space-y-6 pb-8">
@@ -228,8 +177,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         )}
       </div>
 
-      {/* 6-Card KPI Row */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+      {/* 5-Card KPI Row */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">
         {/* 1. Monitored ICP */}
         <div
           onClick={onNavigateToCompanies}
@@ -329,74 +278,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </div>
           <div className="text-[11px] text-[#64748B] mt-1.5 truncate">Total active jobs</div>
         </div>
-
-        {/* 6. People Monitored */}
-        {effectiveViewMode === 'client' || !isSuperAdmin ? (
-          <div
-            className="soft-card p-4 group"
-            title={`${displayedPeopleCount.toLocaleString()} verified professionals across ${displayedScopeCompanies.toLocaleString()} target companies in talent registry.`}
-          >
-            <div className="flex items-center justify-between text-[#64748B] mb-2.5">
-              <span className="text-[11px] uppercase tracking-wider font-semibold">People Monitored</span>
-              <Users className="w-4 h-4 text-[#64748B] group-hover:text-amber-600 transition-colors" />
-            </div>
-            <div className="text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap">
-              {loading || loadingMonitoredPeople ? '…' : formatCompactNumber(displayedPeopleCount)}
-            </div>
-            <div className="text-[11px] text-[#64748B] mt-1.5 flex items-center justify-between truncate">
-              <span className="text-amber-600 font-medium truncate">
-                {displayedPeopleCount.toLocaleString()} in ICP
-              </span>
-              <span className="text-[10px] text-[#94A3B8] font-mono shrink-0 ml-1">14d sync</span>
-            </div>
-          </div>
-        ) : (
-          <div
-            className="soft-card p-4 group relative"
-            title="Monitored talent scope. Click Edit to customize per client."
-          >
-            <div className="flex items-center justify-between text-[#64748B] mb-2.5">
-              <span className="text-[11px] uppercase tracking-wider font-semibold">People Monitored</span>
-              <div className="flex items-center gap-1.5">
-                {selectedClientId && (
-                  <button
-                    type="button"
-                    onClick={() => setIsEditScopeModalOpen(true)}
-                    className="p-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 transition-colors cursor-pointer"
-                    title="Configure public counter for this client"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                  </button>
-                )}
-                <Users className="w-4 h-4 text-[#64748B] group-hover:text-amber-600 transition-colors" />
-              </div>
-            </div>
-            <div
-              className={`text-2xl font-bold tabular-nums tracking-tight text-[#1E293B] truncate whitespace-nowrap ${
-                selectedClientId ? 'cursor-pointer' : ''
-              }`}
-              onClick={() => selectedClientId && setIsEditScopeModalOpen(true)}
-            >
-              {loading || loadingMonitoredPeople ? '…' : formatCompactNumber(displayedPeopleCount)}
-            </div>
-            <div className="text-[11px] text-[#64748B] mt-1.5 flex items-center justify-between truncate">
-              <span className="text-amber-600 font-medium truncate">
-                {displayedPeopleCount.toLocaleString()} in ICP
-              </span>
-              {selectedClientId ? (
-                <button
-                  type="button"
-                  onClick={() => setIsEditScopeModalOpen(true)}
-                  className="text-[10px] text-amber-700 hover:text-amber-800 font-semibold underline shrink-0 ml-1 cursor-pointer"
-                >
-                  Edit
-                </button>
-              ) : (
-                <span className="text-[10px] text-[#94A3B8] font-mono shrink-0 ml-1">All workspaces</span>
-              )}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* 2-Column Intelligence Grid */}
@@ -603,94 +484,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </span>
         </div>
       </div>
-
-      {/* Admin Monitored Scope Edit Modal */}
-      {isEditScopeModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl border border-amber-200 shadow-2xl max-w-md w-full p-6 space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-amber-100">
-              <div className="flex items-center space-x-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600">
-                  <Users className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Set Monitored Scope Counter</h3>
-                  <p className="text-xs text-slate-500">Configure public talent counter for this client</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsEditScopeModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveScope} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Monitored People Count (Total Contacts)
-                </label>
-                <input
-                  type="number"
-                  value={editPeopleVal}
-                  onChange={(e) => setEditPeopleVal(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  placeholder="e.g. 1238424"
-                  required
-                />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Preview:{' '}
-                  <span className="font-bold text-amber-700 font-mono">
-                    {formatCompactNumber(Number(editPeopleVal) || 0)}
-                  </span>{' '}
-                  ({Number(editPeopleVal || 0).toLocaleString()} in ICP)
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Monitored Companies Count (Target ICP)
-                </label>
-                <input
-                  type="number"
-                  value={editCompanyVal}
-                  onChange={(e) => setEditCompanyVal(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  placeholder="e.g. 1333"
-                  required
-                />
-                <p className="text-[11px] text-slate-500 mt-1">Total target companies monitored for this client</p>
-              </div>
-
-              <div className="flex items-center justify-end space-x-3 pt-3 border-t border-amber-100">
-                <button
-                  type="button"
-                  onClick={() => setIsEditScopeModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingScope}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-xl transition-colors shadow-xs flex items-center space-x-1.5 disabled:opacity-50 cursor-pointer"
-                >
-                  {savingScope ? (
-                    <span>Saving…</span>
-                  ) : (
-                    <>
-                      <Check className="w-4 h-4" />
-                      <span>Save Counter</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
