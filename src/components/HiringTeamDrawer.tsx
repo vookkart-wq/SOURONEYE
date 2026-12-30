@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
-  Loader2,
   RefreshCw,
   Search,
   Sparkles,
@@ -14,7 +13,6 @@ import { toast } from 'sonner';
 import type { HiringTeamMember, MasterJob, Person } from '@shared/types';
 import { isRealFullDossier } from '@shared/dossierParser';
 import {
-  enrichSinglePerson,
   fetchCompanyPeople,
   fetchUnlockedPersonIdsForCompany,
   scanCompanyRoster
@@ -115,10 +113,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
   const [roster, setRoster] = useState<Person[]>([]);
   const [loadingRoster, setLoadingRoster] = useState(false);
   const [loadingAi, setLoadingAi] = useState(false);
-  const [modelUsed, setModelUsed] = useState<string>('gpt-6-luna');
-  const [usedAi, setUsedAi] = useState<boolean>(false);
   const [rescanningRoster, setRescanningRoster] = useState(false);
-  const [unlockingIds, setUnlockingIds] = useState<Set<string>>(new Set());
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
   const [expandedReasonIds, setExpandedReasonIds] = useState<Set<string>>(new Set());
   const [drawerSearch, setDrawerSearch] = useState('');
@@ -171,7 +166,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
     setExpandedReasonIds(new Set());
     setMembers([]);
     setRoster([]);
-    setUsedAi(false);
 
     let cancelled = false;
 
@@ -205,8 +199,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
         );
         if (!cancelled) {
           setMembers(ranked.members);
-          setUsedAi(ranked.usedAi);
-          if (ranked.modelUsed) setModelUsed(ranked.modelUsed);
           if (ranked.savedTargetContacts) {
             onJobUpdated?.({ ...job, ai_target_contacts: ranked.savedTargetContacts });
           }
@@ -293,33 +285,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
     }
   };
 
-  const handleUnlockInline = async (person: Person) => {
-    setUnlockingIds((prev) => new Set(prev).add(person.id));
-    try {
-      const res = await enrichSinglePerson(person.id, selectedClientId, false);
-      if (res.person) {
-        const updated: Person = { ...person, ...res.person };
-        setRoster((prev) => prev.map((p) => (p.id === person.id ? updated : p)));
-        setMembers((prev) =>
-          prev.map((m) => (m.person.id === person.id ? { ...m, person: updated } : m))
-        );
-        if (updated.work_email) {
-          toast.success(`Unlocked ${updated.work_email}${res.cached ? ' (cached)' : ''}`);
-        } else {
-          toast.success(`Profile enriched${res.cached ? ' (cached)' : ''}`);
-        }
-      }
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to unlock contact');
-    } finally {
-      setUnlockingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(person.id);
-        return next;
-      });
-    }
-  };
-
   const handleReanalyzeAi = async () => {
     if (roster.length === 0 || Boolean(job.linkedin_job_id?.startsWith('company-'))) return;
     setLoadingAi(true);
@@ -336,8 +301,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
         { customPrompt, clientId: selectedClientId }
       );
       setMembers(ranked.members);
-      setUsedAi(ranked.usedAi);
-      if (ranked.modelUsed) setModelUsed(ranked.modelUsed);
       if (ranked.savedTargetContacts) {
         onJobUpdated?.({ ...job, ai_target_contacts: ranked.savedTargetContacts });
       }
@@ -396,11 +359,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
                   <h2 className="text-base font-bold text-slate-900 truncate" title={job.company_name}>
                     {job.company_name}
                   </h2>
-                  {!isPureCompanyView && usedAi && !effectiveClientMasked && (
-                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-100 text-amber-900 border border-amber-200 shrink-0">
-                      {modelUsed || 'gpt-6-luna'}
-                    </span>
-                  )}
                 </div>
                 <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
                   <span
@@ -611,7 +569,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
                       const isPrimary = displayRank === 1;
                       const reasoning = (whyThisPerson || pitchAngle || '').trim();
                       const isEnriched = isRealFullDossier(person);
-                      const isUnlocking = unlockingIds.has(person.id);
 
                       return (
                         <div
@@ -704,22 +661,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
                           </div>
 
                           <div className="shrink-0 flex items-center gap-1.5">
-                            {!isEnriched && (
-                              <button
-                                type="button"
-                                disabled={isUnlocking}
-                                onClick={() => handleUnlockInline(person)}
-                                className="px-2.5 py-1.5 rounded-xl border border-amber-200 bg-white hover:bg-amber-50 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                title="Unlock contact details in background"
-                              >
-                                {isUnlocking ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <Sparkles className="w-3 h-3 text-amber-600" />
-                                )}
-                                <span>{isUnlocking ? 'Unlocking' : 'Unlock'}</span>
-                              </button>
-                            )}
                             <button
                               type="button"
                               onClick={() => onOpenDossier(person, job)}
@@ -763,7 +704,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
 
                 {filteredRoster.map((person) => {
                   const isEnriched = isRealFullDossier(person);
-                  const isUnlocking = unlockingIds.has(person.id);
                   return (
                     <div
                       key={person.id}
@@ -818,22 +758,6 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
                       </div>
 
                       <div className="shrink-0 flex items-center gap-1.5">
-                        {!isEnriched && (
-                          <button
-                            type="button"
-                            disabled={isUnlocking}
-                            onClick={() => handleUnlockInline(person)}
-                            className="px-2.5 py-1.5 rounded-xl border border-amber-200 bg-white hover:bg-amber-50 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                            title="Unlock contact details"
-                          >
-                            {isUnlocking ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Sparkles className="w-3 h-3 text-amber-600" />
-                            )}
-                            <span>{isUnlocking ? 'Unlocking' : 'Unlock'}</span>
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => onOpenDossier(person, isPureCompanyView ? undefined : job)}
