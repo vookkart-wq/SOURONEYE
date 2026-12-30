@@ -35,7 +35,7 @@ function extractCleanName(
   let first = (firstName || '').trim();
   let last = (lastName || '').trim();
 
-  if ((!last || last.includes('*') || first.includes('*')) && linkedinUrl) {
+  if ((!last || !first) && linkedinUrl) {
     const match = linkedinUrl.match(/linkedin\.com\/in\/([^/?#]+)/i);
     if (match) {
       const slug = decodeURIComponent(match[1])
@@ -47,14 +47,14 @@ function extractCleanName(
         .map((p) => p.trim())
         .filter(Boolean);
       if (parts.length >= 2) {
-        if (!first || first.includes('*')) first = parts[0];
-        if (!last || last.includes('*')) last = parts.slice(1).join(' ');
+        if (!first) first = parts[0];
+        if (!last) last = parts.slice(1).join(' ');
       }
     }
   }
 
   if (!first && fullName) {
-    const parts = fullName.replace(/\*/g, '').trim().split(/\s+/);
+    const parts = fullName.trim().split(/\s+/);
     first = parts[0] || '';
     if (!last) last = parts.slice(1).join(' ');
   }

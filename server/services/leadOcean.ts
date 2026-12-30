@@ -24,7 +24,7 @@ function pgSafe(obj: any): any {
 }
 
 function normalizePersonName(name?: string | null): string {
-  if (!name || name.includes('*')) return '';
+  if (!name) return '';
   return name
     .toLowerCase()
     .normalize('NFD')
@@ -86,23 +86,17 @@ function matchesIngestionSeniority(
   return true;
 }
 
-export function matchMaskedPerson(existing: any, candidates: any[]): any | null {
+function findLeadOceanPersonMatch(existing: any, candidates: any[]): any | null {
   if (!existing || !Array.isArray(candidates) || candidates.length === 0) return null;
   const existFirst = (existing.first_name || existing.full_name?.split(' ')[0] || '').toLowerCase().trim();
   const existLast = (existing.last_name || existing.full_name?.split(' ').slice(1).join(' ') || '').toLowerCase().trim();
   const existTitle = (existing.title || '').toLowerCase().trim();
 
-  const lastPrefix = existLast.replace(/\*+.*$/, '').toLowerCase();
-  const lastSuffix = existLast.includes('*') ? (existLast.split('*').pop() || '').toLowerCase() : '';
-
-  if (existFirst && lastPrefix.length >= 2) {
+  if (existFirst && existLast) {
     const match = candidates.find((c) => {
       const cFirst = (c.profile_data?.profile_first_name || '').toLowerCase();
       const cLast = (c.profile_data?.profile_last_name || '').toLowerCase();
-      if (cFirst !== existFirst) return false;
-      if (!cLast.startsWith(lastPrefix)) return false;
-      if (lastSuffix && !cLast.endsWith(lastSuffix)) return false;
-      return true;
+      return cFirst === existFirst && cLast === existLast;
     });
     if (match) return match;
   }
@@ -119,13 +113,6 @@ export function matchMaskedPerson(existing: any, candidates: any[]): any | null 
       );
     });
     if (match) return match;
-  }
-
-  if (existFirst) {
-    const matchingFirst = candidates.filter(
-      (c) => (c.profile_data?.profile_first_name || '').toLowerCase() === existFirst
-    );
-    if (matchingFirst.length === 1) return matchingFirst[0];
   }
 
   return null;
@@ -161,54 +148,6 @@ async function fetchLeadOceanSearch(
   }
 
   return results.slice(0, capped);
-}
-
-async function healCompanyMaskedContacts(companyId: string, candidates: any[]): Promise<void> {
-  if (!companyId || !Array.isArray(candidates) || candidates.length === 0) return;
-  try {
-    const supabase = getServiceSupabase();
-    const { data: maskedList } = await supabase
-      .from('people')
-      .select('id, full_name, first_name, last_name, title, linkedin_url, leadocean_id')
-      .eq('company_id', companyId)
-      .or('full_name.ilike.%*%,linkedin_url.is.null');
-
-    if (!maskedList || maskedList.length === 0) return;
-
-    for (const masked of maskedList) {
-      const matched = matchMaskedPerson(masked, candidates);
-      if (!matched) continue;
-      const prof = matched.profile_data || {};
-      const contact = matched.contact_data || {};
-      const primaryExp = contact.contact_current_experiences?.[0] || {};
-      const personId = matched.meta?.source_ids?.person_id ? String(matched.meta.source_ids.person_id) : null;
-      const fullName = sanitizeText(
-        prof.profile_full_name || `${prof.profile_first_name || ''} ${prof.profile_last_name || ''}`.trim()
-      );
-      if (!fullName || fullName.includes('*')) continue;
-      const title = sanitizeText(primaryExp.job_title || prof.profile_headline || masked.title);
-
-      await supabase
-        .from('people')
-        .update(
-          pgSafe({
-            full_name: fullName,
-            first_name: prof.profile_first_name || null,
-            last_name: prof.profile_last_name || null,
-            title,
-            standardized_title: standardizeTitle(title),
-            linkedin_url: prof.profile_url || masked.linkedin_url,
-            leadocean_id: personId || masked.leadocean_id,
-            ai_ark_id: personId ? `lo_${personId}` : undefined,
-            has_mobile: Boolean(contact.has_phone),
-            raw_data: matched
-          })
-        )
-        .eq('id', masked.id);
-    }
-  } catch (err: any) {
-    console.warn('[LeadOcean] healCompanyMaskedContacts non-critical warning:', err?.message);
-  }
 }
 
 /**
@@ -330,10 +269,10 @@ export async function scanCompanyRosterServer(
     return { success: true, totalFound: 0, contactsSaved: 0 };
   }
 
-  // Fetch existing people for deduplication & masked-name healing
+  // Fetch existing people for deduplication
   const { data: existingPeople } = await supabase
     .from('people')
-    .select('id, full_name, first_name, last_name, title, linkedin_url, leadocean_id')
+    .select('id, full_name, linkedin_url, leadocean_id')
     .eq('company_id', comp.id);
 
   const existingUrls = new Set(
@@ -343,43 +282,6 @@ export async function scanCompanyRosterServer(
   const existingNames = new Set(
     (existingPeople || []).map((p) => normalizePersonName(p.full_name)).filter(Boolean)
   );
-  const maskedRows = (existingPeople || []).filter(
-    (p) => (p.full_name || '').includes('*') || (p.last_name || '').includes('*') || !p.linkedin_url
-  );
-
-  // Heal masked contacts first
-  for (const masked of maskedRows) {
-    const matched = matchMaskedPerson(masked, loPeople);
-    if (!matched) continue;
-    const prof = matched.profile_data || {};
-    const contact = matched.contact_data || {};
-    const primaryExp = contact.contact_current_experiences?.[0] || {};
-    const personId = matched.meta?.source_ids?.person_id ? String(matched.meta.source_ids.person_id) : null;
-    const healedName = prof.profile_full_name || `${prof.profile_first_name || ''} ${prof.profile_last_name || ''}`.trim();
-    const healedTitle = primaryExp.job_title || prof.profile_headline || masked.title;
-    const healedLi = prof.profile_url || masked.linkedin_url;
-
-    await supabase
-      .from('people')
-      .update(
-        pgSafe({
-          full_name: healedName,
-          first_name: prof.profile_first_name || null,
-          last_name: prof.profile_last_name || null,
-          title: healedTitle,
-          standardized_title: standardizeTitle(healedTitle),
-          linkedin_url: healedLi,
-          leadocean_id: personId || masked.leadocean_id,
-          ai_ark_id: personId ? `lo_${personId}` : undefined,
-          raw_data: matched
-        })
-      )
-      .eq('id', masked.id);
-    if (healedLi) existingUrls.add(healedLi.toLowerCase().replace(/\/+$/, ''));
-    if (personId) existingLoIds.add(personId);
-    const normHealedName = normalizePersonName(healedName);
-    if (normHealedName) existingNames.add(normHealedName);
-  }
 
   const rowsToInsert: any[] = [];
   for (const raw of loPeople) {
@@ -507,7 +409,6 @@ export async function enrichSinglePersonLeadOcean(
       !options.forceRefresh &&
       person.work_email &&
       person.email_status === 'verified' &&
-      !person.full_name?.includes('*') &&
       isRealFullDossier(person)
     ) {
       if (clientId) {
@@ -553,8 +454,8 @@ export async function enrichSinglePersonLeadOcean(
     let effectiveLiUrl = (person.linkedin_url || rawData?.profile_data?.profile_url || '').trim();
     let matchedLeadOceanPerson: any = null;
 
-    // If leadocean_id & linkedin_url are both missing (or contact is masked *), search LeadOcean by company identifiers
-    if ((!loPersonId && !effectiveLiUrl) || person.full_name?.includes('*')) {
+    // If leadocean_id & linkedin_url are both missing, search LeadOcean by company identifiers
+    if (!loPersonId && !effectiveLiUrl) {
       const compDomain = cleanCorporateDomain(
         person.master_companies?.domain || rawData?.company?.link?.domain || '',
         true
@@ -578,7 +479,7 @@ export async function enrichSinglePersonLeadOcean(
       }
 
       if (searchCandidates.length > 0) {
-        const matched = matchMaskedPerson(person, searchCandidates);
+        const matched = findLeadOceanPersonMatch(person, searchCandidates);
         if (matched) {
           matchedLeadOceanPerson = matched;
           if (!loPersonId && matched.meta?.source_ids?.person_id) {
@@ -589,10 +490,6 @@ export async function enrichSinglePersonLeadOcean(
           if (!effectiveLiUrl && matched.profile_data?.profile_url) {
             effectiveLiUrl = String(matched.profile_data.profile_url).trim();
           }
-        }
-
-        if (person.company_id) {
-          healCompanyMaskedContacts(person.company_id, searchCandidates).catch(() => {});
         }
       }
     }

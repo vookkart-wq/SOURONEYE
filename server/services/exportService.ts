@@ -599,8 +599,7 @@ export async function generateJobsExportCsv(
 
       const hasVerified =
         Boolean(merged.work_email) &&
-        merged.email_status === 'verified' &&
-        !merged.full_name?.includes('*');
+        merged.email_status === 'verified';
 
       if (!hasVerified) {
         toEnrich.push(merged);
