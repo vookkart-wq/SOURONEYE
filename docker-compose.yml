@@ -41,9 +41,8 @@ services:
     image: souroneye-web
     restart: unless-stopped
     ports:
-      # Exposed on port 8081 for live testing via http://76.13.183.79:8081
-      # (Completely separate from V1 on 127.0.0.1:8080)
-      - "0.0.0.0:8081:80"
+      # Localhost only — served publicly via Host Nginx HTTPS (https://souroneye.io)
+      - "127.0.0.1:8081:80"
     depends_on:
       api:
         condition: service_healthy
