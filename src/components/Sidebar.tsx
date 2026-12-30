@@ -53,6 +53,27 @@ interface SidebarProps {
   isCollapsed?: boolean;
 }
 
+const BlinkingEyeIcon: React.FC = () => (
+  <svg
+    className="w-5 h-5 relative z-10 shrink-0 animate-eye-blink overflow-visible"
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+  >
+    <path
+      d="M2 12C4.5 6.5 8 4 12 4C16 4 19.5 6.5 22 12C19.5 17.5 16 20 12 20C8 20 4.5 17.5 2 12Z"
+      fill="#FEF3C7"
+      stroke="#D97706"
+      strokeWidth="1.8"
+      strokeLinejoin="round"
+    />
+    <circle cx="12" cy="12" r="5" fill="#F97316" fillOpacity="0.25" />
+    <circle cx="12" cy="12" r="3.5" fill="#EA580C" stroke="#C2410C" strokeWidth="0.8" />
+    <ellipse cx="12" cy="12" rx="1.1" ry="2.8" fill="#1C1917" />
+    <circle cx="10.8" cy="10.5" r="0.75" fill="#FFFFFF" opacity="0.9" />
+  </svg>
+);
+
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
@@ -64,7 +85,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenEnrichment,
   onOpenManageAgencies,
   onOpenHome,
-  freshJobsToday = 0,
   pendingExportsCount = 0,
   pendingQueueCount = 0,
   viewMode,
@@ -72,57 +92,82 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   isCollapsed = false
 }) => {
-  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [clientDropdownOpen, setClientDropdownOpen] = useState(false);
   const currentClient = clients.find((c) => c.id === selectedClientId);
   const isSuperAdmin = currentUser?.role === 'super_admin';
 
-  const navItems: Array<{
-    id: ActiveTab;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-    badgePulse?: boolean;
-    hidden?: boolean;
-  }> = [
-    { id: 'dashboard', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4 shrink-0" /> },
-    {
-      id: 'jobs',
-      label: 'Job Board',
-      icon: <Briefcase className="w-4 h-4 shrink-0" />,
-      badge: freshJobsToday > 0 ? freshJobsToday : undefined
-    },
-    { id: 'top_hiring', label: 'Top Hiring', icon: <TrendingUp className="w-4 h-4 shrink-0" /> },
-    { id: 'companies', label: 'Company Pool', icon: <Building2 className="w-4 h-4 shrink-0" /> },
-    {
-      id: 'people',
-      label: 'Decision Makers',
-      icon: <Users className="w-4 h-4 shrink-0" />,
-      hidden: !isSuperAdmin || viewMode !== 'admin'
-    },
-    {
-      id: 'downloads',
-      label: 'Downloads',
-      icon: <FolderDown className="w-4 h-4 shrink-0" />,
-      badge: pendingExportsCount > 0 ? pendingExportsCount : undefined,
-      badgePulse: pendingExportsCount > 0
-    },
-    {
-      id: 'ledger',
-      label: 'Credit Ledger',
-      icon: <Coins className="w-4 h-4 shrink-0" />,
-      hidden: !isSuperAdmin || viewMode !== 'admin'
-    },
-    { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4 shrink-0" /> }
-  ];
-
   const handleManageAgenciesClick = () => {
-    setDropdownOpen(false);
+    setClientDropdownOpen(false);
     if (onOpenManageAgencies) {
       onOpenManageAgencies();
     } else {
       onSelectTab('settings');
     }
   };
+
+  const navItems: Array<{
+    id: ActiveTab;
+    label: string;
+    renderIcon: (cls: string) => React.ReactNode;
+    badge?: number;
+    badgePulse?: boolean;
+    hidden?: boolean;
+  }> = [
+    {
+      id: 'dashboard',
+      label: 'Overview',
+      renderIcon: (cls) => <LayoutDashboard className={cls} />
+    },
+    {
+      id: 'jobs',
+      label: 'Job Board',
+      renderIcon: (cls) => <Briefcase className={cls} />
+    },
+    {
+      id: 'top_hiring',
+      label: 'Top Hiring Accounts',
+      renderIcon: (cls) => <TrendingUp className={cls} />,
+      hidden: !(viewMode === 'client' || Boolean(selectedClientId))
+    },
+    {
+      id: 'companies',
+      label: 'Companies',
+      renderIcon: (cls) => <Building2 className={cls} />
+    },
+    {
+      id: 'people',
+      label: 'Decision Makers',
+      renderIcon: (cls) => <Users className={cls} />,
+      hidden: !isSuperAdmin || viewMode !== 'admin'
+    },
+    {
+      id: 'downloads',
+      label: 'Downloads',
+      renderIcon: (cls) => <FolderDown className={cls} />,
+      badge: pendingExportsCount > 0 ? pendingExportsCount : undefined,
+      badgePulse: pendingExportsCount > 0
+    },
+    {
+      id: 'ledger',
+      label: 'Credit Ledger',
+      renderIcon: (cls) => <Coins className={cls} />,
+      hidden: !isSuperAdmin || viewMode !== 'admin'
+    },
+    {
+      id: 'settings',
+      label: 'Settings',
+      renderIcon: (cls) => <Settings className={cls} />
+    }
+  ];
+
+  const roleLabel =
+    currentUser?.role === 'super_admin'
+      ? 'Master'
+      : currentUser?.role === 'agency_admin'
+      ? 'Admin'
+      : currentUser?.role === 'hiring_manager'
+      ? 'Manager'
+      : 'Recruiter';
 
   return (
     <aside
@@ -133,30 +178,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Brand Header */}
       {isCollapsed ? (
         <div className="p-3 border-b border-amber-200/80 flex flex-col items-center justify-center">
-          <div className="relative flex items-center justify-center w-9 h-9 rounded-xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/80">
+          <div className="relative flex items-center justify-center w-9 h-9 rounded-xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/80 shadow-2xs">
             <span className="animate-ping absolute inline-flex h-3.5 w-3.5 rounded-full bg-amber-400 opacity-35" />
-            <img src="/eye.png" alt="Souron Eye" className="w-5 h-5 relative z-10 object-contain" />
+            <BlinkingEyeIcon />
           </div>
         </div>
       ) : (
         <div className="p-4 pb-3.5 border-b border-amber-200/80">
           <div className="flex items-center justify-between gap-2">
-            <picture className="flex-1 min-w-0">
-              <source srcSet="/logo.webp" type="image/webp" />
-              <img src="/logo.png" alt="Souron Eye" className="w-full h-auto max-h-[68px] object-contain object-left" />
-            </picture>
-            <span className="text-[10px] font-bold tracking-wider uppercase px-2.5 py-1 rounded-lg bg-amber-100/80 text-amber-900 border border-amber-300/80 shrink-0">
+            <div className="flex-1 min-w-0 flex items-center">
+              <picture className="w-full">
+                <source srcSet="/logo.webp" type="image/webp" />
+                <img
+                  src="/logo.png"
+                  alt="Souron Eye"
+                  className="w-full h-auto max-h-[76px] object-contain object-left drop-shadow-sm transition-transform hover:scale-[1.01]"
+                />
+              </picture>
+            </div>
+            <span className="text-[10px] font-bold tracking-wider uppercase px-2.5 py-1 rounded-lg bg-amber-100/80 text-amber-900 border border-amber-300/80 shadow-2xs shrink-0">
               {viewMode === 'client' ? 'Client' : 'Master'}
             </span>
           </div>
 
-          <div className="mt-3 flex items-center justify-between px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-50/95 via-orange-50/70 to-amber-50/90 border border-amber-200/80">
-            <div className="flex items-center space-x-2">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-500 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-600" />
-              </span>
-              <span className="font-semibold text-xs text-amber-950">Eye is watching</span>
+          {/* Eye is watching Status Badge */}
+          <div className="mt-3 flex items-center justify-between px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-50/95 via-orange-50/70 to-amber-50/90 border border-amber-200/80 shadow-[0_1px_2px_rgba(217,119,6,0.06)]">
+            <div className="flex items-center space-x-2.5">
+              <div className="relative flex items-center justify-center w-5 h-5 shrink-0">
+                <span className="animate-ping absolute inline-flex h-3.5 w-3.5 rounded-full bg-amber-400 opacity-35" />
+                <BlinkingEyeIcon />
+              </div>
+              <span className="font-semibold text-xs text-amber-950 tracking-tight">Eye is watching</span>
             </div>
             <span className="text-[10px] font-mono font-bold text-amber-700 bg-amber-100/90 px-1.5 py-0.5 rounded border border-amber-300/60">
               24/7 LIVE
@@ -165,35 +217,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Workspace Scope Switcher (Collapsed & Expanded) */}
+      {/* Scope Selector: Admin Switcher vs Client Locked Badge */}
       {isCollapsed ? (
         <div className="p-2 border-b border-amber-200/80 flex justify-center relative">
           <button
             type="button"
-            onClick={() => isSuperAdmin && setDropdownOpen(!dropdownOpen)}
+            onClick={() => isSuperAdmin && viewMode === 'admin' && setClientDropdownOpen(!clientDropdownOpen)}
             className={`w-10 h-10 rounded-xl bg-[#F8FAFC] border border-amber-200/80 hover:bg-amber-50/80 flex items-center justify-center text-slate-600 transition-colors relative group ${
-              isSuperAdmin ? 'cursor-pointer' : 'cursor-default'
+              isSuperAdmin && viewMode === 'admin' ? 'cursor-pointer' : 'cursor-default'
             }`}
-            title={selectedClientId ? currentClient?.name : 'Master Database'}
+            title={
+              selectedClientId
+                ? currentClient?.name
+                : viewMode === 'admin'
+                ? 'Master Database'
+                : currentClient?.name || 'Dedicated Workspace'
+            }
             aria-label="Workspace Scope"
           >
-            {selectedClientId ? (
+            {selectedClientId || viewMode === 'client' ? (
               <ShieldCheck className="w-5 h-5 text-amber-600" />
             ) : (
               <Layers className="w-5 h-5 text-[#64748B]" />
             )}
             <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
-              {selectedClientId ? currentClient?.name || 'Client Workspace' : 'Master Database'}
+              {selectedClientId
+                ? currentClient?.name
+                : viewMode === 'admin'
+                ? 'Master Database'
+                : currentClient?.name || 'Dedicated Workspace'}
             </div>
           </button>
 
-          {isSuperAdmin && dropdownOpen && (
+          {isSuperAdmin && viewMode === 'admin' && clientDropdownOpen && (
             <div className="absolute left-full top-0 ml-2 bg-white border border-amber-200/80 rounded-xl shadow-xl py-1 z-50 text-xs w-60 max-h-80 overflow-y-auto">
               <button
                 type="button"
                 onClick={() => {
                   onSelectClient(null);
-                  setDropdownOpen(false);
+                  setClientDropdownOpen(false);
                 }}
                 className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-[#F8FAFC] text-[#1E293B] cursor-pointer"
               >
@@ -211,21 +273,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 Client Portals
               </div>
 
-              {clients.map((c) => (
+              {clients.map((client) => (
                 <button
-                  key={c.id}
+                  key={client.id}
                   type="button"
                   onClick={() => {
-                    onSelectClient(c.id);
-                    setDropdownOpen(false);
+                    onSelectClient(client.id);
+                    setClientDropdownOpen(false);
                   }}
                   className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-[#F8FAFC] text-[#1E293B] cursor-pointer"
                 >
                   <div className="flex items-center space-x-2.5 truncate">
                     <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span className="font-semibold truncate">{c.name}</span>
+                    <div className="truncate">
+                      <div className="font-semibold text-[#1E293B] truncate">{client.name}</div>
+                      <div className="text-[11px] text-[#64748B]">Target ICP Watchlist</div>
+                    </div>
                   </div>
-                  {selectedClientId === c.id && <Check className="w-4 h-4 text-amber-600 shrink-0" />}
+                  {selectedClientId === client.id && <Check className="w-4 h-4 text-amber-600 shrink-0" />}
                 </button>
               ))}
 
@@ -243,69 +308,102 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       ) : (
-        <div className="p-3 border-b border-amber-200/80 relative">
-          <button
-            type="button"
-            onClick={() => isSuperAdmin && setDropdownOpen(!dropdownOpen)}
-            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl border text-left text-xs transition-colors ${
-              isSuperAdmin
-                ? 'bg-slate-50 border-amber-200/80 hover:bg-amber-50/70 cursor-pointer'
-                : 'bg-amber-50/40 border-amber-200/60 cursor-default'
-            }`}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              {selectedClientId ? (
-                <Building2 className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-              ) : (
-                <Globe className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-              )}
-              <span className="font-semibold text-slate-800 truncate">
-                {selectedClientId ? currentClient?.name || 'Client Workspace' : 'Master Database'}
-              </span>
-            </div>
-            {isSuperAdmin ? (
-              <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`} />
-            ) : (
-              <Lock className="w-3 h-3 text-slate-400 shrink-0" />
-            )}
-          </button>
+        <div className="p-3.5 border-b border-amber-200/80">
+          <div className="text-[11px] uppercase tracking-wider text-[#94A3B8] px-2 mb-2 font-bold flex items-center justify-between">
+            <span>{viewMode === 'client' ? 'Account' : 'Scope'}</span>
+            {viewMode === 'client' && <Lock className="w-3.5 h-3.5 text-[#94A3B8]" />}
+          </div>
 
-          {dropdownOpen && isSuperAdmin && (
-            <div className="absolute left-3 right-3 top-14 bg-white border border-amber-200 rounded-xl shadow-lg z-40 py-1 max-h-72 overflow-y-auto">
+          {isSuperAdmin && viewMode === 'admin' ? (
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => {
-                  onSelectClient(null);
-                  setDropdownOpen(false);
-                }}
-                className="w-full px-3 py-2 text-xs text-left hover:bg-amber-50 flex items-center justify-between cursor-pointer"
+                onClick={() => setClientDropdownOpen(!clientDropdownOpen)}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-semibold rounded-xl bg-[#F8FAFC] hover:bg-slate-100 border border-amber-200/80 text-[#1E293B] transition-colors focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer"
               >
-                <span className="font-medium text-slate-800">Master Database (All)</span>
-                {selectedClientId === null && <Check className="w-3.5 h-3.5 text-amber-600" />}
+                <div className="flex items-center space-x-2.5 truncate">
+                  {selectedClientId ? (
+                    <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
+                  ) : (
+                    <Layers className="w-4 h-4 text-[#64748B] shrink-0" />
+                  )}
+                  <span className="truncate text-left">
+                    {selectedClientId ? currentClient?.name : 'Master Database'}
+                  </span>
+                </div>
+                <ChevronDown
+                  className={`w-4 h-4 text-[#64748B] transition-transform shrink-0 ${
+                    clientDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
-              {clients.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectClient(c.id);
-                    setDropdownOpen(false);
-                  }}
-                  className="w-full px-3 py-2 text-xs text-left hover:bg-amber-50 flex items-center justify-between cursor-pointer"
-                >
-                  <span className="truncate text-slate-700">{c.name}</span>
-                  {selectedClientId === c.id && <Check className="w-3.5 h-3.5 text-amber-600" />}
-                </button>
-              ))}
-              <div className="border-t border-amber-200/80 mt-1 pt-1 px-1">
-                <button
-                  type="button"
-                  onClick={handleManageAgenciesClick}
-                  className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 rounded-lg hover:bg-amber-50 text-[#D97706] font-semibold text-xs cursor-pointer transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Manage / Add Agency</span>
-                </button>
+
+              {clientDropdownOpen && (
+                <div className="absolute left-0 right-0 mt-1.5 bg-white border border-amber-200/80 rounded-xl shadow-lg py-1 z-50 text-xs overflow-hidden max-h-80 overflow-y-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectClient(null);
+                      setClientDropdownOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-[#F8FAFC] text-[#1E293B] cursor-pointer"
+                  >
+                    <div className="flex items-center space-x-2.5 truncate">
+                      <Layers className="w-4 h-4 text-[#64748B]" />
+                      <div>
+                        <div className="font-semibold text-[#1E293B]">Master Database</div>
+                        <div className="text-[11px] text-[#64748B]">All monitored accounts</div>
+                      </div>
+                    </div>
+                    {!selectedClientId && <Check className="w-4 h-4 text-amber-600" />}
+                  </button>
+
+                  <div className="border-t border-amber-200/80 my-1 px-3.5 py-1 text-[10px] uppercase tracking-wider text-[#94A3B8] font-bold">
+                    Client Portals
+                  </div>
+
+                  {clients.map((client) => (
+                    <button
+                      key={client.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectClient(client.id);
+                        setClientDropdownOpen(false);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-[#F8FAFC] text-[#1E293B] cursor-pointer"
+                    >
+                      <div className="flex items-center space-x-2.5 truncate">
+                        <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
+                        <div className="truncate">
+                          <div className="font-semibold text-[#1E293B] truncate">{client.name}</div>
+                          <div className="text-[11px] text-[#64748B]">Target ICP Watchlist</div>
+                        </div>
+                      </div>
+                      {selectedClientId === client.id && <Check className="w-4 h-4 text-amber-600 shrink-0" />}
+                    </button>
+                  ))}
+
+                  <div className="border-t border-amber-200/80 mt-1 pt-1 px-1">
+                    <button
+                      type="button"
+                      onClick={handleManageAgenciesClick}
+                      className="w-full px-2.5 py-1.5 text-left flex items-center space-x-2 rounded-lg hover:bg-amber-50 text-[#D97706] font-semibold text-xs cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Manage / Add Agency</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center space-x-2.5 px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] border border-amber-200/80 text-xs">
+              <div className="w-6 h-6 rounded-lg bg-amber-50 flex items-center justify-center text-amber-600 shrink-0 border border-amber-200/50">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div className="truncate">
+                <div className="font-semibold text-[#1E293B] truncate">{currentClient?.name || 'Client Account'}</div>
+                <div className="text-[11px] text-[#64748B]">Dedicated Workspace</div>
               </div>
             </div>
           )}
@@ -313,7 +411,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* Navigation Links */}
-      <nav className={`flex-1 overflow-y-auto ${isCollapsed ? 'p-2 space-y-1.5' : 'p-2.5 space-y-1'}`}>
+      <nav className={`flex-1 ${isCollapsed ? 'p-2 space-y-2' : 'p-3.5 space-y-1.5'} overflow-y-auto`}>
+        {!isCollapsed && (
+          <div className="text-[11px] uppercase tracking-wider text-[#94A3B8] px-2 mb-2 font-bold">
+            Platform
+          </div>
+        )}
+
         {navItems
           .filter((item) => !item.hidden)
           .map((item) => {
@@ -323,73 +427,79 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                title={isCollapsed ? item.label : undefined}
+                title={item.label}
                 aria-label={item.label}
-                className={`w-full flex items-center relative group ${
-                  isCollapsed ? 'justify-center px-2' : 'justify-between px-3'
-                } py-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer ${
-                  active
-                    ? 'bg-gradient-to-r from-amber-50 to-orange-50/80 text-amber-950 border border-amber-200/90 font-semibold shadow-2xs'
-                    : 'text-slate-600 hover:bg-amber-50/50 hover:text-slate-900 border border-transparent'
-                }`}
+                className={
+                  isCollapsed
+                    ? `w-10 h-10 mx-auto flex items-center justify-center rounded-xl transition-all cursor-pointer relative group ${
+                        active
+                          ? 'bg-amber-100/90 text-amber-800 border border-amber-300/80 shadow-2xs'
+                          : 'text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]'
+                      }`
+                    : `w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-amber-50/90 text-amber-800 font-semibold border border-amber-200/80 shadow-2xs'
+                          : 'text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]'
+                      }`
+                }
               >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <span className={`relative flex items-center justify-center ${active ? 'text-amber-700' : 'text-slate-400'}`}>
-                    {item.icon}
-                    {isCollapsed && item.id === 'downloads' && pendingExportsCount > 0 && (
-                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-amber-500 rounded-full animate-ping" />
+                {isCollapsed ? (
+                  <>
+                    <div className="relative flex items-center justify-center">
+                      {item.renderIcon(`w-5 h-5 ${active ? 'text-amber-700' : 'text-[#64748B]'}`)}
+                      {item.id === 'downloads' && pendingExportsCount > 0 && (
+                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-amber-500 rounded-full animate-ping" />
+                      )}
+                    </div>
+                    <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
+                      {item.label}
+                      {item.badge !== undefined ? ` (${item.badge} in progress)` : ''}
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between w-full min-w-0">
+                    <div className="flex items-center space-x-3 min-w-0">
+                      {item.renderIcon(
+                        `w-[18px] h-[18px] shrink-0 ${active ? 'text-amber-600' : 'text-[#64748B]'}`
+                      )}
+                      <span className="truncate">{item.label}</span>
+                    </div>
+                    {item.badge !== undefined && (
+                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
+                        {item.badgePulse && <Loader2 className="w-2.5 h-2.5 animate-spin text-amber-600" />}
+                        <span>{item.badge}</span>
+                      </span>
                     )}
-                  </span>
-                  {!isCollapsed && <span className="truncate">{item.label}</span>}
-                </span>
-
-                {isCollapsed && (
-                  <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
-                    {item.label}
-                    {item.badge !== undefined ? ` (${item.badge})` : ''}
                   </div>
-                )}
-
-                {!isCollapsed && item.badge !== undefined && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold flex items-center gap-1 ${
-                      active
-                        ? 'bg-amber-200/70 text-amber-950'
-                        : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    {item.badgePulse && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
-                    {item.badge}
-                  </span>
                 )}
               </button>
             );
           })}
       </nav>
 
-      {/* Operator Actions (Super Admin) */}
-      {isSuperAdmin &&
-        (isCollapsed ? (
-          <div className="p-2 border-t border-amber-200/80 bg-amber-50/20 flex flex-col items-center space-y-1.5">
+      {/* Engine Controls: Only in Admin Console */}
+      {isSuperAdmin && viewMode === 'admin' ? (
+        isCollapsed ? (
+          <div className="p-2 border-t border-amber-200/80 bg-[#F8FAFC] flex flex-col items-center space-y-2">
             <button
               type="button"
-              onClick={onOpenUpload}
-              title="Upload TAM CSV"
-              aria-label="Upload TAM CSV"
-              className="w-10 h-10 rounded-xl btn-amber-primary flex items-center justify-center cursor-pointer relative group"
+              onClick={onOpenBatchRadar}
+              className="w-10 h-10 rounded-xl bg-white border border-amber-200/80 hover:bg-amber-50 flex items-center justify-center text-amber-600 transition-colors cursor-pointer shadow-2xs relative group"
+              title="Daily Radar Sweep"
+              aria-label="Daily Radar"
             >
-              <UploadCloud className="w-4 h-4" />
+              <Activity className="w-4 h-4" />
               <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
-                Upload TAM CSV
+                Daily Radar
               </div>
             </button>
 
             <button
               type="button"
               onClick={onOpenEnrichment}
-              title="Server Enrichment Queue"
-              aria-label="Server Enrichment Queue"
-              className="w-10 h-10 rounded-xl bg-white border border-amber-200/80 hover:bg-amber-50 text-amber-700 flex items-center justify-center cursor-pointer relative group"
+              className="w-10 h-10 rounded-xl bg-white border border-amber-200/80 hover:bg-amber-50 flex items-center justify-center text-amber-600 transition-colors cursor-pointer shadow-2xs relative group"
+              title="Enrich Baseline (TAM Sync)"
+              aria-label="Enrich Baseline"
             >
               {pendingQueueCount > 0 ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -397,106 +507,180 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Sparkles className="w-4 h-4" />
               )}
               <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
-                Queue {pendingQueueCount > 0 ? `(${pendingQueueCount})` : ''}
+                Enrich Baseline {pendingQueueCount > 0 ? `(${pendingQueueCount})` : ''}
               </div>
             </button>
 
             <button
               type="button"
-              onClick={onOpenBatchRadar}
-              title="Daily Radar Sweep"
-              aria-label="Daily Radar Sweep"
-              className="w-10 h-10 rounded-xl bg-white border border-amber-200/80 hover:bg-amber-50 text-amber-700 flex items-center justify-center cursor-pointer relative group"
+              onClick={onOpenUpload}
+              className="w-10 h-10 rounded-xl bg-white border border-amber-200/80 hover:bg-slate-50 flex items-center justify-center text-[#64748B] transition-colors cursor-pointer shadow-2xs relative group"
+              title="Upload TAM CSV"
+              aria-label="Upload TAM CSV"
             >
-              <Activity className="w-4 h-4" />
+              <UploadCloud className="w-4 h-4" />
               <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
-                Daily Radar
+                Upload TAM CSV
               </div>
             </button>
           </div>
         ) : (
-          <div className="p-3 border-t border-amber-200/80 space-y-2 bg-amber-50/20">
-            <button
-              type="button"
-              onClick={onOpenUpload}
-              className="w-full py-2 px-3 rounded-xl btn-amber-primary text-xs flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <UploadCloud className="w-3.5 h-3.5" />
-              Upload TAM CSV
-            </button>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenEnrichment}
-                className="py-1.5 px-2 rounded-lg btn-amber-soft text-[11px] flex items-center justify-center gap-1 cursor-pointer"
-                title="Server Background Enrichment Queue"
-              >
-                {pendingQueueCount > 0 ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Activity className="w-3 h-3" />
-                )}
-                Queue {pendingQueueCount > 0 ? `(${pendingQueueCount})` : ''}
-              </button>
+          <div className="p-3.5 border-t border-amber-200/80 bg-[#F8FAFC]">
+            <div className="text-[11px] uppercase tracking-wider text-[#94A3B8] px-2 mb-2 font-bold flex items-center justify-between">
+              <span>System Tasks</span>
+              <span className="text-[10px] text-amber-700 bg-amber-100/80 px-1.5 py-0.5 rounded border border-amber-200/60 font-semibold">
+                Admin
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
               <button
                 type="button"
                 onClick={onOpenBatchRadar}
-                className="py-1.5 px-2 rounded-lg btn-amber-soft text-[11px] flex items-center justify-center gap-1 cursor-pointer"
-                title="Daily Radar Sweep Control"
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-amber-50/40 border border-amber-200/80 hover:border-amber-200 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
               >
-                <Activity className="w-3 h-3" />
-                Radar
+                <div className="flex items-center space-x-2.5">
+                  <Activity className="w-4 h-4 text-amber-600" />
+                  <span>Daily Radar</span>
+                </div>
+                <span className="text-[11px] text-[#64748B] font-mono">4h Auto</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenEnrichment}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-amber-50/40 border border-amber-200/80 hover:border-amber-200 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
+              >
+                <div className="flex items-center space-x-2.5">
+                  {pendingQueueCount > 0 ? (
+                    <Loader2 className="w-4 h-4 text-amber-600 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4 text-amber-600" />
+                  )}
+                  <span>Enrich Baseline</span>
+                </div>
+                <span className="text-[11px] text-[#64748B] font-mono">
+                  {pendingQueueCount > 0 ? `${pendingQueueCount} Queued` : 'TAM Sync'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenUpload}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold bg-white hover:bg-slate-50 border border-amber-200/80 text-[#1E293B] transition-colors cursor-pointer shadow-2xs"
+              >
+                <div className="flex items-center space-x-2.5">
+                  <UploadCloud className="w-4 h-4 text-[#64748B]" />
+                  <span>Upload TAM CSV</span>
+                </div>
+                <span className="text-[11px] text-[#64748B] font-mono">Import</span>
               </button>
             </div>
           </div>
-        ))}
-
-      {/* User Footer */}
-      <div className={`p-3 border-t border-amber-200/80 flex ${isCollapsed ? 'flex-col items-center gap-2' : 'items-center justify-between gap-2'}`}>
-        {!isCollapsed && (
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-800 truncate">
-              {currentUser?.fullName || currentUser?.email}
-            </div>
-            <div className="text-[10px] text-slate-500 uppercase tracking-wider">
-              {currentUser?.role?.replace('_', ' ')}
+        )
+      ) : isCollapsed ? (
+        <div className="p-2 border-t border-amber-200/80 bg-[#F8FAFC] flex justify-center">
+          <div
+            className="w-10 h-10 rounded-xl bg-amber-50/80 border border-amber-200/60 flex items-center justify-center text-amber-600 relative group cursor-default"
+            title="Active Account Monitoring"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
+              Active Account Monitoring
             </div>
           </div>
-        )}
-        <div className={`flex ${isCollapsed ? 'flex-col gap-1.5' : 'items-center gap-1'} shrink-0`}>
-          {onOpenHome ? (
-            <button
-              type="button"
-              onClick={onOpenHome}
-              title="Public Homepage"
-              aria-label="Public Homepage"
-              className="p-2 rounded-lg text-slate-400 hover:text-amber-700 hover:bg-amber-50 transition-colors cursor-pointer"
-            >
-              <Globe className="w-4 h-4" />
-            </button>
-          ) : (
-            <a
-              href="/?view=home"
-              title="Public Homepage"
-              aria-label="Public Homepage"
-              className="p-2 rounded-lg text-slate-400 hover:text-amber-700 hover:bg-amber-50 transition-colors"
-            >
-              <Globe className="w-4 h-4" />
-            </a>
-          )}
-          {onLogout && (
-            <button
-              type="button"
-              onClick={onLogout}
-              title="Sign Out"
-              aria-label="Sign Out"
-              className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          )}
         </div>
-      </div>
+      ) : (
+        <div className="p-3.5 border-t border-amber-200/80 bg-[#F8FAFC]">
+          <div className="flex items-center space-x-2.5 text-xs text-[#64748B] font-medium">
+            <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="truncate">Active Account Monitoring</span>
+          </div>
+        </div>
+      )}
+
+      {/* User Session Profile & Quick Switch */}
+      {currentUser &&
+        (isCollapsed ? (
+          <div className="p-2 border-t border-amber-200/80 bg-white flex flex-col items-center space-y-2">
+            <div
+              className="w-8 h-8 rounded-full bg-gradient-to-tr from-amber-500 to-orange-400 flex items-center justify-center text-white font-bold text-xs shrink-0 shadow-2xs border border-amber-300 relative group cursor-default"
+              title={`${currentUser.fullName || 'User'} (${currentUser.role})`}
+            >
+              {currentUser.fullName ? currentUser.fullName.charAt(0).toUpperCase() : 'U'}
+              <div className="absolute left-full ml-2.5 px-2.5 py-1 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-50">
+                <div className="font-bold">{currentUser.fullName}</div>
+                <div className="text-[10px] text-slate-300 font-mono">{currentUser.email}</div>
+              </div>
+            </div>
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                title="Switch Account / Sign Out"
+                aria-label="Switch Account / Sign Out"
+                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="p-3 border-t border-amber-200/80 bg-white flex items-center justify-between gap-2">
+            <div className="flex items-center space-x-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-amber-500 to-orange-400 flex items-center justify-center text-white font-bold text-xs shrink-0 shadow-2xs border border-amber-300">
+                {currentUser.fullName ? currentUser.fullName.charAt(0).toUpperCase() : 'U'}
+              </div>
+              <div className="min-w-0 truncate">
+                <div className="text-xs font-bold text-[#1E293B] truncate leading-tight flex items-center gap-1.5">
+                  <span className="truncate">{currentUser.fullName || currentUser.email}</span>
+                  <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300/80 shrink-0">
+                    {roleLabel}
+                  </span>
+                </div>
+                <div className="text-[10px] text-[#64748B] truncate leading-tight font-mono mt-0.5">
+                  {currentUser.email}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {onOpenHome ? (
+                <button
+                  type="button"
+                  onClick={onOpenHome}
+                  title="View Public Homepage"
+                  aria-label="View Public Homepage"
+                  className="p-1.5 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Globe className="w-4 h-4" />
+                </button>
+              ) : (
+                <a
+                  href="/?view=home"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="View Public Homepage"
+                  aria-label="View Public Homepage"
+                  className="p-1.5 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Globe className="w-4 h-4" />
+                </a>
+              )}
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Switch Account / Sign Out"
+                  aria-label="Switch Account / Sign Out"
+                  className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
     </aside>
   );
 };
