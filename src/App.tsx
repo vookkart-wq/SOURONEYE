@@ -316,10 +316,30 @@ export default function App() {
   const loadMetricsAndCounts = useCallback(() => {
     if (!currentUser) return;
     setMetricsLoading(true);
-    fetchRadarMetrics(selectedClientId)
-      .then((res) => {
-        setMetrics(res);
-        setTotalPeopleCount(res.totalPeople || 0);
+    // Keep Monitored ICP cached in metrics_summary; use live bucket counts for the 4 job cards
+    // so Overview and Job Board always match 100%.
+    Promise.all([
+      fetchRadarMetrics(selectedClientId),
+      fetchRadarBucketCounts({ clientId: selectedClientId }).catch(() => null)
+    ])
+      .then(([summary, liveBuckets]) => {
+        setMetrics(
+          liveBuckets
+            ? {
+                ...summary,
+                jobsToday: liveBuckets.today,
+                jobsWeek: liveBuckets.week,
+                jobsMonth: liveBuckets.month,
+                jobsOlder: liveBuckets.older,
+                totalJobs: liveBuckets.all
+              }
+            : summary
+        );
+        setTotalPeopleCount(summary.totalPeople || 0);
+        if (liveBuckets) {
+          setBucketCounts(liveBuckets);
+          setTodayJobsCount(liveBuckets.today);
+        }
       })
       .finally(() => setMetricsLoading(false));
     fetchExportsList(selectedClientId)
