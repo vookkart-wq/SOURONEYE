@@ -151,10 +151,10 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
           </div>
         </div>
 
-        {/* Filter Sections Scroll Container */}
+        {/* Filter Sections (full height on desktop so nothing gets awkwardly clipped) */}
         <div
-          className={`p-4 space-y-5 overflow-y-auto ${
-            isOpenMobile ? 'flex-1' : 'max-h-[calc(100vh-220px)]'
+          className={`p-4 space-y-5 ${
+            isOpenMobile ? 'flex-1 overflow-y-auto' : ''
           }`}
         >
           {/* 1. Location & Region */}

@@ -98,7 +98,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
   selectedClientId,
   isSuperAdmin,
   onOpenJobDetails,
-  onOpenHiringTeam,
   onFindPeopleDomains,
   onExportQueued,
   selectedIds: controlledSelectedIds,
@@ -669,17 +668,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
                             <FileText className="w-3.5 h-3.5" />
                             <span>Find detail</span>
                           </button>
-                          {onOpenHiringTeam && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenHiringTeam(job)}
-                              className="inline-flex items-center space-x-1 px-2.5 py-1.5 text-xs font-semibold btn-amber-soft rounded-lg transition-all cursor-pointer"
-                              title="Open AI Hiring Team & Decision-Makers"
-                            >
-                              <Users className="w-3.5 h-3.5" />
-                              <span className="hidden xl:inline">Hiring Team</span>
-                            </button>
-                          )}
                           {job.job_url && (
                             <a
                               href={job.job_url}
