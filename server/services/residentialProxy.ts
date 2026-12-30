@@ -30,9 +30,10 @@ function getProxyAgent(proxyUrl: string, forceFreshConnection = false): HttpsPro
   }
   let agent = agentCache.get(proxyUrl);
   if (!agent) {
+    const workerConc = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 50) || 50);
     agent = new HttpsProxyAgent(proxyUrl, {
       keepAlive: true,
-      maxSockets: 200
+      maxSockets: Math.max(200, workerConc * 6)
     });
     agentCache.set(proxyUrl, agent);
   }

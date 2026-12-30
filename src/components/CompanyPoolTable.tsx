@@ -19,7 +19,6 @@ import {
 import { toast } from 'sonner';
 import { apiJson } from '@/services/apiClient';
 import { fetchCompaniesList, queuePendingEnrichment } from '@/services/dataService';
-import { supabase } from '@/lib/supabase';
 import type { MasterCompany } from '@shared/types';
 import { CompanyLogo } from './CompanyLogo';
 
@@ -39,8 +38,7 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
   onOpenCompanyRoster
 }) => {
   const [companies, setCompanies] = useState<MasterCompany[]>([]);
-  const [jobCounts, setJobCounts] = useState<Record<string, number>>({});
-  const [totalCount, setTotalCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
@@ -60,28 +58,9 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
       page,
       pageSize
     })
-      .then(async (res) => {
+      .then((res) => {
         setCompanies(res.companies);
-        setTotalCount(res.totalCount);
-
-        const ids = res.companies.map((c) => c.id);
-        if (ids.length > 0) {
-          const countEntries = await Promise.all(
-            ids.map(async (companyId) => {
-              const { count } = await supabase
-                .from('master_jobs')
-                .select('id', { count: 'exact', head: true })
-                .eq('company_id', companyId)
-                .eq('status', 'ACTIVE');
-              return [companyId, count || 0] as const;
-            })
-          );
-          const counts: Record<string, number> = {};
-          for (const [cid, cnt] of countEntries) counts[cid] = cnt;
-          setJobCounts(counts);
-        } else {
-          setJobCounts({});
-        }
+        setHasMore(res.hasMore);
       })
       .catch((err: any) => toast.error(err?.message || 'Failed to load companies'))
       .finally(() => setLoading(false));
@@ -209,7 +188,6 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const colSpan = isSuperAdmin ? 8 : 6;
 
   return (
@@ -256,7 +234,7 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
             ) : (
               <div className="flex items-center gap-2 text-xs font-semibold text-[#64748B]">
                 <Building2 className="w-4 h-4 text-amber-600" />
-                <span>Verified Target Accounts ({totalCount.toLocaleString()})</span>
+                <span>Verified Target Accounts</span>
               </div>
             )}
           </div>
@@ -333,7 +311,7 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
                 </tr>
               ) : (
                 companies.map((c) => {
-                  const openJobs = c.job_count ?? jobCounts[c.id] ?? 0;
+                  const openJobs = c.active_jobs_count ?? c.job_count ?? 0;
                   return (
                     <tr key={c.id} className="hover:bg-[#F8FAFC] transition-colors">
                       <td className="py-3 pl-4 px-3">
@@ -457,8 +435,7 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
         <div className="px-4 py-3 border-t border-amber-200/80 bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-[#64748B]">
           <div className="flex items-center space-x-3">
             <span>
-              Showing <strong className="text-[#1E293B] font-mono">{companies.length}</strong> of{' '}
-              <strong className="text-[#1E293B] font-mono">{totalCount.toLocaleString()}</strong> accounts
+              Showing <strong className="text-[#1E293B] font-mono">{companies.length}</strong> accounts
             </span>
             <div className="flex items-center space-x-1.5">
               <span>Rows:</span>
@@ -487,11 +464,11 @@ export const CompanyPoolTable: React.FC<CompanyPoolTableProps> = ({
               <ChevronLeft className="w-4 h-4" />
             </button>
             <span className="font-mono text-[#1E293B] font-bold px-1">
-              Page {page} of {totalPages}
+              Page {page}
             </span>
             <button
               type="button"
-              disabled={page >= totalPages || loading}
+              disabled={!hasMore || loading}
               onClick={() => setPage(page + 1)}
               className="p-1.5 rounded-lg border border-amber-200/80 bg-white text-[#1E293B] hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
             >

@@ -126,19 +126,22 @@ export async function fetchClientsWithStats(): Promise<Array<Client & { tamCount
     if (u.client_id) userCounts[u.client_id] = (userCounts[u.client_id] || 0) + 1;
   });
 
-  const tamCounts = await Promise.all(
-    clientsList.map(async (c) => {
-      const { count } = await supabase
-        .from('client_tams')
-        .select('company_id', { count: 'exact', head: true })
-        .eq('client_id', c.id);
-      return count || 0;
-    })
-  );
+  // Read per-client TAM totals from 24h metrics_summary in 1 query (instead of N parallel COUNT(*) calls)
+  const tamCountsMap: Record<string, number> = {};
+  const { data: summaryRows } = await supabase
+    .from('metrics_summary')
+    .select('client_id, client_tam_companies')
+    .not('client_id', 'is', null);
 
-  return clientsList.map((c, idx) => ({
+  if (summaryRows && summaryRows.length > 0) {
+    for (const s of summaryRows) {
+      if (s.client_id) tamCountsMap[s.client_id] = Number(s.client_tam_companies) || 0;
+    }
+  }
+
+  return clientsList.map((c) => ({
     ...c,
-    tamCount: tamCounts[idx] || 0,
+    tamCount: tamCountsMap[c.id] || 0,
     usersCount: userCounts[c.id] || 0
   }));
 }
@@ -170,6 +173,33 @@ export async function deleteClientWorkspace(clientId: string): Promise<void> {
 
 // ── Radar Metrics & Jobs ─────────────────────────────────────────────────────
 
+export async function recountMetricsSummary(clientId?: string | null): Promise<{
+  success: boolean;
+  refreshedAt?: string;
+  clientsRefreshed?: number;
+}> {
+  return apiJson('/api/admin/metrics/recount', {
+    method: 'POST',
+    body: JSON.stringify({ clientId: clientId || null })
+  });
+}
+
+export async function fetchTodayJobsCount(clientId?: string | null): Promise<number> {
+  const d24h = new Date(Date.now() - 24 * 3600_000).toISOString();
+  const selectCols = clientId
+    ? 'id, master_companies!inner(client_tams!inner(client_id))'
+    : 'id';
+  let q = supabase
+    .from('master_jobs')
+    .select(selectCols, { count: 'exact', head: true })
+    .eq('status', 'ACTIVE')
+    .gte('posted_date', d24h);
+  if (clientId) q = q.eq('master_companies.client_tams.client_id', clientId);
+  const { count, error } = await q;
+  if (error) return 0;
+  return count || 0;
+}
+
 export async function fetchRadarMetrics(clientId?: string | null): Promise<RadarMetrics> {
   const { data, error } = await supabase.rpc('get_radar_metrics', {
     p_client_id: clientId || null
@@ -185,7 +215,9 @@ export async function fetchRadarMetrics(clientId?: string | null): Promise<Radar
       jobsWeek: 0,
       jobsMonth: 0,
       jobsOlder: 0,
-      totalJobs: 0
+      totalJobs: 0,
+      totalPeople: 0,
+      refreshedAt: null
     };
   }
   return data as RadarMetrics;
@@ -266,26 +298,30 @@ export async function fetchJobsList(params: {
   page?: number;
   pageSize?: number;
   filters?: JobFilterState;
-}): Promise<{ jobs: MasterJob[]; totalCount: number }> {
+}): Promise<{ jobs: MasterJob[]; hasMore: boolean; totalCount: number }> {
   const { bucket, clientId, search, page = 1, pageSize = 25, filters } = params;
   const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
+  const to = from + pageSize; // fetch +1 row to detect next page without exact COUNT(*)
 
   const selectCols = clientId
     ? '*, master_companies!inner(id, name, domain, logo_url, employee_range, linkedin_headcount, client_tams!inner(client_id))'
     : '*, master_companies(id, name, domain, logo_url, employee_range, linkedin_headcount)';
 
-  let q = supabase.from('master_jobs').select(selectCols, { count: 'exact' }).eq('status', 'ACTIVE');
+  let q = supabase.from('master_jobs').select(selectCols).eq('status', 'ACTIVE');
   if (clientId) q = q.eq('master_companies.client_tams.client_id', clientId);
 
   q = applyJobFilters(q, bucket, search, filters)
     .order('posted_date', { ascending: false })
     .range(from, to);
 
-  const { data, count, error } = await q;
+  const { data, error } = await q;
   if (error) throw new Error(error.message);
 
-  const jobs: MasterJob[] = (data || []).map((row: any) => ({
+  const rows = data || [];
+  const hasMore = rows.length > pageSize;
+  const pageRows = hasMore ? rows.slice(0, pageSize) : rows;
+
+  const jobs: MasterJob[] = pageRows.map((row: any) => ({
     ...row,
     company_name: row.master_companies?.name || row.company_name,
     company_domain: row.master_companies?.domain || undefined,
@@ -294,7 +330,7 @@ export async function fetchJobsList(params: {
     company_linkedin_headcount: row.master_companies?.linkedin_headcount || undefined
   }));
 
-  return { jobs, totalCount: count || 0 };
+  return { jobs, hasMore, totalCount: from + jobs.length };
 }
 
 export async function fetchAllMatchingJobIds(params: {
@@ -342,16 +378,16 @@ export async function fetchCompaniesList(params: {
   statusFilter?: string;
   page?: number;
   pageSize?: number;
-}): Promise<{ companies: MasterCompany[]; totalCount: number }> {
+}): Promise<{ companies: MasterCompany[]; hasMore: boolean; totalCount: number }> {
   const { clientId, search, statusFilter = 'all', page = 1, pageSize = 25 } = params;
   const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
+  const to = from + pageSize; // fetch +1 row to detect next page without exact COUNT(*)
 
   const selectCols = clientId
     ? '*, client_tams!inner(client_id)'
     : '*';
 
-  let q = supabase.from('master_companies').select(selectCols, { count: 'exact' });
+  let q = supabase.from('master_companies').select(selectCols);
   if (clientId) q = q.eq('client_tams.client_id', clientId);
   if (statusFilter !== 'all') q = q.eq('status', statusFilter);
   if (search?.trim()) {
@@ -360,10 +396,13 @@ export async function fetchCompaniesList(params: {
   }
 
   q = q.order('updated_at', { ascending: false }).range(from, to);
-  const { data, count, error } = await q;
+  const { data, error } = await q;
   if (error) throw new Error(error.message);
 
-  return { companies: (data || []) as unknown as MasterCompany[], totalCount: count || 0 };
+  const rows = (data || []) as unknown as MasterCompany[];
+  const hasMore = rows.length > pageSize;
+  const companies = hasMore ? rows.slice(0, pageSize) : rows;
+  return { companies, hasMore, totalCount: from + companies.length };
 }
 
 export async function queuePendingEnrichment(params: {
@@ -388,23 +427,25 @@ export async function fetchTopHiringAccountsList(params: {
   search?: string;
   page?: number;
   pageSize?: number;
-}): Promise<{ companies: MasterCompany[]; totalCount: number }> {
+}): Promise<{ companies: MasterCompany[]; hasMore: boolean; totalCount: number }> {
   const { clientId, search = '', page = 1, pageSize = 25 } = params;
   const { data, error } = await supabase.rpc('get_top_hiring_companies', {
     p_client_id: clientId || null,
     p_search: search.trim() || null,
-    p_limit: pageSize,
+    p_limit: pageSize + 1,
     p_offset: (page - 1) * pageSize
   });
-  if (error || !data) return { companies: [], totalCount: 0 };
-  const totalCount = data.length > 0 ? Number(data[0].total_count) : 0;
+  if (error || !data) return { companies: [], hasMore: false, totalCount: 0 };
+  const hasMore = data.length > pageSize;
+  const sliced = hasMore ? data.slice(0, pageSize) : data;
   return {
-    companies: data.map((c: any) => ({
+    companies: sliced.map((c: any) => ({
       ...c,
       job_count: Number(c.job_count) || 0,
       contacts_count: Number(c.contacts_count) || 0
     })),
-    totalCount
+    hasMore,
+    totalCount: (page - 1) * pageSize + sliced.length
   };
 }
 
@@ -476,7 +517,7 @@ export async function fetchPeopleList(params: {
   search?: string;
   page?: number;
   pageSize?: number;
-}): Promise<{ people: Person[]; totalCount: number }> {
+}): Promise<{ people: Person[]; hasMore: boolean; totalCount: number }> {
   const {
     clientId,
     domains = [],
@@ -492,7 +533,7 @@ export async function fetchPeopleList(params: {
     pageSize = 25
   } = params;
   const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
+  const to = from + pageSize; // fetch +1 row to detect next page without exact COUNT(*)
 
   const personCols = excludeRawData
     ? 'id, company_id, full_name, first_name, last_name, title, standardized_title, department, seniority, location, has_mobile, phone, leadocean_id, ai_ark_id, linkedin_url, work_email, email_status, created_at'
@@ -502,7 +543,7 @@ export async function fetchPeopleList(params: {
     ? `${personCols}, master_companies!inner(id, name, domain, logo_url, employee_range, industry, headquarters, description, linkedin_headcount, linkedin_url, client_tams!inner(client_id))`
     : `${personCols}, master_companies!inner(id, name, domain, logo_url, employee_range, industry, headquarters, description, linkedin_headcount, linkedin_url)`;
 
-  let q = supabase.from('people').select(selectJoin, { count: 'exact' });
+  let q = supabase.from('people').select(selectJoin);
   if (clientId) q = q.eq('master_companies.client_tams.client_id', clientId);
   if (companyId) q = q.eq('company_id', companyId);
 
@@ -534,10 +575,12 @@ export async function fetchPeopleList(params: {
   }
 
   q = q.order('created_at', { ascending: false }).range(from, to);
-  const { data, count, error } = await q;
+  const { data, error } = await q;
   if (error) throw new Error(error.message);
 
-  const rawRows = data || [];
+  const fetchedRows = data || [];
+  const hasMore = fetchedRows.length > pageSize;
+  const rawRows = hasMore ? fetchedRows.slice(0, pageSize) : fetchedRows;
   let unlockedSet = new Set<string>();
   const shouldMask = Boolean(clientId && viewMode === 'client');
   if (shouldMask && rawRows.length > 0) {
@@ -568,7 +611,7 @@ export async function fetchPeopleList(params: {
 
   people.sort((a, b) => getPersonEnrichmentWeight(b) - getPersonEnrichmentWeight(a));
 
-  return { people, totalCount: count || 0 };
+  return { people, hasMore, totalCount: from + people.length };
 }
 
 export async function fetchPersonFullDetails(personId: string): Promise<Person | null> {

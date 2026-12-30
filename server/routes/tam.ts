@@ -66,6 +66,25 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
     return;
   }
 
+  const summaryKey = clientId || 'global';
+  const { data: summaryRow, error: summaryErr } = await supabase
+    .from('metrics_summary')
+    .select('pending_enrichment_companies, enriching_companies, failed_companies, refreshed_at')
+    .eq('scope_key', summaryKey)
+    .maybeSingle();
+
+  if (!summaryErr && summaryRow) {
+    res.json({
+      jobs: data || [],
+      pendingCompanies: Number(summaryRow.pending_enrichment_companies) || 0,
+      enrichingCompanies: Number(summaryRow.enriching_companies) || 0,
+      failedCompanies: Number(summaryRow.failed_companies) || 0,
+      countsRefreshedAt: summaryRow.refreshed_at || null
+    });
+    return;
+  }
+
+  // Fallback before migration 0003 is applied
   const makeStatusCountQuery = (statuses: string[]) =>
     clientId
       ? supabase
@@ -78,9 +97,10 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
           .select('id', { count: 'exact', head: true })
           .in('status', statuses);
 
-  const [pendingRes, enrichingRes] = await Promise.all([
+  const [pendingRes, enrichingRes, failedRes] = await Promise.all([
     makeStatusCountQuery(['pending_enrichment']),
-    makeStatusCountQuery(['enriching'])
+    makeStatusCountQuery(['enriching']),
+    makeStatusCountQuery(['failed'])
   ]);
 
   if (pendingRes.error) {
@@ -91,7 +111,9 @@ tamRouter.get('/tam/jobs', async (req: AuthedRequest, res) => {
   res.json({
     jobs: data || [],
     pendingCompanies: pendingRes.count || 0,
-    enrichingCompanies: enrichingRes.count || 0
+    enrichingCompanies: enrichingRes.count || 0,
+    failedCompanies: failedRes.count || 0,
+    countsRefreshedAt: null
   });
 });
 
@@ -106,103 +128,104 @@ tamRouter.post('/companies/enrich-pending', requireSuperAdmin, async (req: Authe
   const mode = req.body?.mode as 'pending' | 'failed' | 'both' | undefined;
   const includeFailed = Boolean(req.body?.includeFailed);
 
-  let statuses: string[];
-  if (mode === 'failed') {
-    statuses = ['failed'];
-  } else if (mode === 'both') {
-    statuses = ['pending_enrichment', 'failed'];
-  } else if (mode === 'pending') {
-    statuses = ['pending_enrichment'];
-  } else {
-    statuses = includeFailed ? ['pending_enrichment', 'failed'] : ['pending_enrichment'];
-  }
-
+  const shouldResetFailed =
+    mode === 'failed' || mode === 'both' || (!mode && includeFailed);
   const limitParam = req.body?.limit;
   const isAll = limitParam === 'all';
-  const numericLimit = isAll ? 5000 : Math.min(Math.max(Number(limitParam || 25), 1), 5000);
-  const concurrency = req.body?.concurrency
-    ? Math.min(Math.max(Number(req.body.concurrency), 1), 150)
-    : undefined;
+  const numericLimit = isAll ? null : Math.min(Math.max(Number(limitParam || 50), 1), 100_000);
 
   const supabase = getServiceSupabase();
 
-  let rows: Array<{ id: string }> = [];
-  if (isAll) {
-    let offset = 0;
-    const PAGE = 1000;
-    while (rows.length < 5000) {
-      let q = clientId
-        ? supabase
-            .from('master_companies')
-            .select('id, client_tams!inner(client_id)')
-            .eq('client_tams.client_id', clientId)
-        : supabase.from('master_companies').select('id');
-      q = q
-        .in('status', statuses)
-        .order('created_at', { ascending: true })
-        .range(offset, offset + PAGE - 1);
-      const { data } = await q;
-      if (!data || data.length === 0) break;
-      rows.push(...data.map((r: any) => ({ id: r.id })));
-      if (data.length < PAGE) break;
-      offset += PAGE;
-    }
-  } else {
-    let q = clientId
-      ? supabase
+  // Direct master_companies queue: workers automatically claim all status='pending_enrichment' rows.
+  // For failed retries, flip failed companies back to pending_enrichment with cleared lock/retry state.
+  let requeuedFailed = 0;
+  if (shouldResetFailed) {
+    const resetPatch = {
+      status: 'pending_enrichment',
+      error_message: null,
+      locked_by: null,
+      locked_at: null,
+      next_retry_at: null,
+      attempts: 0,
+      updated_at: new Date().toISOString()
+    };
+
+    if (!clientId && isAll) {
+      let { error, count } = await supabase
+        .from('master_companies')
+        .update(resetPatch, { count: 'exact' })
+        .eq('status', 'failed');
+      if (error && /column .* does not exist/i.test(error.message)) {
+        const fallback = await supabase
           .from('master_companies')
-          .select('id, client_tams!inner(client_id)')
-          .eq('client_tams.client_id', clientId)
-      : supabase.from('master_companies').select('id');
-    q = q.in('status', statuses).order('created_at', { ascending: true }).limit(numericLimit);
-    const { data } = await q;
-    rows = (data || []).map((r: any) => ({ id: r.id }));
-  }
-
-  if (rows.length === 0) {
-    res.json({ success: true, queued: 0, skippedAlreadyQueued: 0 });
-    return;
-  }
-
-  // Deduplicate against ALL queued/running company_enrich jobs (paginated past PostgREST 1,000-row cap)
-  const activeCompanyIds = new Set<string>();
-  let activeOffset = 0;
-  const ACTIVE_PAGE = 1000;
-  while (true) {
-    const { data: activeJobs, error: activeErr } = await supabase
-      .from('background_jobs')
-      .select('payload')
-      .eq('job_type', 'company_enrich')
-      .in('status', ['queued', 'running'])
-      .order('id', { ascending: true })
-      .range(activeOffset, activeOffset + ACTIVE_PAGE - 1);
-    if (activeErr || !activeJobs || activeJobs.length === 0) break;
-    for (const j of activeJobs) {
-      const cid = String((j as any).payload?.companyId || '').trim();
-      if (cid) activeCompanyIds.add(cid);
-    }
-    if (activeJobs.length < ACTIVE_PAGE) break;
-    activeOffset += ACTIVE_PAGE;
-  }
-
-  const uniqueCandidateIds = Array.from(new Set(rows.map((r) => r.id)));
-  const toQueueIds = uniqueCandidateIds.filter((id) => !activeCompanyIds.has(id));
-  const skippedAlreadyQueued = uniqueCandidateIds.length - toQueueIds.length;
-
-  if (toQueueIds.length > 0) {
-    const inserts = toQueueIds.map((id) => ({
-      job_type: 'company_enrich',
-      client_id: clientId,
-      payload: concurrency ? { companyId: id, concurrency } : { companyId: id },
-      status: 'queued',
-      priority: 2
-    }));
-    for (let i = 0; i < inserts.length; i += 200) {
-      await supabase.from('background_jobs').insert(inserts.slice(i, i + 200));
+          .update({ status: 'pending_enrichment', error_message: null, updated_at: resetPatch.updated_at }, { count: 'exact' })
+          .eq('status', 'failed');
+        error = fallback.error;
+        count = fallback.count;
+      }
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      requeuedFailed = count || 0;
+    } else {
+      const BATCH = 1000;
+      let offset = 0;
+      let processed = 0;
+      while (numericLimit === null || processed < numericLimit) {
+        const take = numericLimit === null ? BATCH : Math.min(BATCH, numericLimit - processed);
+        let q = clientId
+          ? supabase
+              .from('master_companies')
+              .select('id, client_tams!inner(client_id)')
+              .eq('client_tams.client_id', clientId)
+          : supabase.from('master_companies').select('id');
+        q = q.eq('status', 'failed').order('created_at', { ascending: true }).range(offset, offset + take - 1);
+        const { data } = await q;
+        if (!data || data.length === 0) break;
+        const ids = Array.from(new Set(data.map((r: any) => String(r.id))));
+        let { error } = await supabase.from('master_companies').update(resetPatch).in('id', ids);
+        if (error && /column .* does not exist/i.test(error.message)) {
+          const fallback = await supabase
+            .from('master_companies')
+            .update({ status: 'pending_enrichment', error_message: null, updated_at: resetPatch.updated_at })
+            .in('id', ids);
+          error = fallback.error;
+        }
+        if (error) {
+          res.status(500).json({ error: error.message });
+          return;
+        }
+        requeuedFailed += ids.length;
+        processed += data.length;
+        if (data.length < take) break;
+        // Since updated rows leave status='failed', keep offset=0
+        offset = 0;
+      }
     }
   }
 
-  res.json({ success: true, queued: toQueueIds.length, skippedAlreadyQueued });
+  // Also ensure any pending_enrichment rows with stale next_retry_at become immediately claimable
+  if (mode !== 'failed') {
+    await supabase
+      .from('master_companies')
+      .update({ next_retry_at: null, locked_by: null, locked_at: null })
+      .eq('status', 'pending_enrichment')
+      .not('next_retry_at', 'is', null)
+      .then(() => {}, () => {});
+  }
+
+  res.json({
+    success: true,
+    queued: requeuedFailed,
+    requeuedFailed,
+    directQueue: true,
+    skippedAlreadyQueued: 0,
+    message:
+      mode === 'failed'
+        ? `Reset ${requeuedFailed} failed companies back to pending_enrichment; worker picks them up automatically.`
+        : `Direct queue active${requeuedFailed ? ` (${requeuedFailed} failed reset)` : ''}; worker continuously processes pending_enrichment companies.`
+  });
 });
 
 tamRouter.patch('/companies/:id/status', requireSuperAdmin, async (req, res) => {

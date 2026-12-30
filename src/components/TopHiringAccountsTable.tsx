@@ -57,7 +57,7 @@ export const TopHiringAccountsTable: React.FC<TopHiringAccountsTableProps> = ({
   viewMode = 'admin'
 }) => {
   const [companies, setCompanies] = useState<MasterCompany[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -68,12 +68,10 @@ export const TopHiringAccountsTable: React.FC<TopHiringAccountsTableProps> = ({
     fetchTopHiringAccountsList({ clientId: selectedClientId, search, page, pageSize })
       .then((res) => {
         setCompanies(res.companies);
-        setTotalCount(res.totalCount);
+        setHasMore(res.hasMore);
       })
       .finally(() => setLoading(false));
   }, [selectedClientId, search, page, pageSize]);
-
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   const triggerOpenContacts = (c: MasterCompany) => {
     onOpenContacts?.({
@@ -93,7 +91,7 @@ export const TopHiringAccountsTable: React.FC<TopHiringAccountsTableProps> = ({
             <TrendingUp className="w-5 h-5 text-amber-600 shrink-0" />
             <div>
               <h2 className="text-sm font-bold text-slate-900">
-                Top Hiring Accounts ({totalCount.toLocaleString()})
+                Top Hiring Accounts
               </h2>
               <p className="text-xs text-slate-500">
                 Ranked by open requisitions across your monitored market
@@ -295,8 +293,7 @@ export const TopHiringAccountsTable: React.FC<TopHiringAccountsTableProps> = ({
         <div className="px-4 py-3 border-t border-amber-100 bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-600">
           <div className="flex items-center space-x-3">
             <span>
-              Showing <strong className="text-slate-900 font-mono">{companies.length}</strong> of{' '}
-              <strong className="text-slate-900 font-mono">{totalCount.toLocaleString()}</strong> accounts
+              Showing <strong className="text-slate-900 font-mono">{companies.length}</strong> accounts
             </span>
             <div className="flex items-center space-x-1.5">
               <span>Rows:</span>
@@ -325,11 +322,11 @@ export const TopHiringAccountsTable: React.FC<TopHiringAccountsTableProps> = ({
               <ChevronLeft className="w-4 h-4" />
             </button>
             <span className="font-mono text-slate-900 font-bold px-1">
-              Page {page} of {totalPages}
+              Page {page}
             </span>
             <button
               type="button"
-              disabled={page >= totalPages || loading}
+              disabled={!hasMore || loading}
               onClick={() => setPage(page + 1)}
               className="p-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
             >

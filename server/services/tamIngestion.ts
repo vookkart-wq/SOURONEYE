@@ -44,7 +44,8 @@ export async function ingestTamCompaniesServer(
 
   for (const r of rows) {
     const cleanLi = normalizeLinkedInCompanyUrl(r.linkedin_url || '');
-    const cleanDom = cleanCorporateDomain(r.domain || '', false) || null;
+    const cleanDomRaw = cleanCorporateDomain(r.domain || '', false);
+    const cleanDom = cleanDomRaw ? cleanDomRaw.toLowerCase() : null;
     const cleanName = (r.name || '').trim() || cleanDom || '';
 
     if (!cleanLi && !cleanName && !cleanDom) {
@@ -174,18 +175,8 @@ export async function ingestTamCompaniesServer(
         for (const row of inserted) {
           companyIdsToLink.push(row.id);
         }
-
-        // Enqueue background enrichment jobs automatically
-        const bgJobs = inserted.map((row) => ({
-          job_type: 'company_enrich',
-          client_id: clientId,
-          payload: { companyId: row.id },
-          status: 'queued',
-          priority: 3
-        }));
-        for (let j = 0; j < bgJobs.length; j += 200) {
-          await supabase.from('background_jobs').insert(bgJobs.slice(j, j + 200));
-        }
+        // No background_jobs row per company: workers claim directly from master_companies
+        // where status = 'pending_enrichment' (prevents 10M-row queue bloat).
       }
     }
 

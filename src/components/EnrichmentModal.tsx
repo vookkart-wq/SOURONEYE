@@ -41,10 +41,15 @@ export const EnrichmentModal: React.FC<EnrichmentModalProps> = ({
     setLoading(true);
     try {
       const qs = selectedClientId ? `?clientId=${encodeURIComponent(selectedClientId)}` : '';
-      const res = await apiJson<{ jobs: BackgroundJobRecord[]; pendingCompanies: number }>(`/api/tam/jobs${qs}`);
+      const res = await apiJson<{
+        jobs: BackgroundJobRecord[];
+        pendingCompanies: number;
+        failedCompanies?: number;
+      }>(`/api/tam/jobs${qs}`);
       const jobRows = res.jobs || [];
       setJobs(jobRows);
       setPendingCompanies(res.pendingCompanies || 0);
+      setFailedCompanies(res.failedCompanies || 0);
 
       // Resolve company names for payload.companyId entries
       const ids = Array.from(
@@ -67,20 +72,6 @@ export const EnrichmentModal: React.FC<EnrichmentModalProps> = ({
           setCompanyNames((prev) => ({ ...prev, ...map }));
         }
       }
-
-      // Count failed companies in current scope
-      const failedQ = selectedClientId
-        ? supabase
-            .from('master_companies')
-            .select('id, client_tams!inner(client_id)', { count: 'exact', head: true })
-            .eq('client_tams.client_id', selectedClientId)
-            .eq('status', 'failed')
-        : supabase
-            .from('master_companies')
-            .select('id', { count: 'exact', head: true })
-            .eq('status', 'failed');
-      const { count: fCount } = await failedQ;
-      setFailedCompanies(fCount || 0);
     } catch {
       // Non-blocking poll error
     } finally {
@@ -182,7 +173,7 @@ export const EnrichmentModal: React.FC<EnrichmentModalProps> = ({
             <div>
               <h2 className="text-sm font-bold text-[#1E293B]">High-Speed Baseline Enrichment Worker</h2>
               <p className="text-[11px] text-[#64748B]">
-                Server-side background queue — safe to close this window anytime
+                Direct server queue — worker claims pending companies automatically (speed set via WORKER_CONCURRENCY)
               </p>
             </div>
           </div>
@@ -397,7 +388,9 @@ export const EnrichmentModal: React.FC<EnrichmentModalProps> = ({
           >
             {queuing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
             <span>
-              Queue {batchLimit === 'all' ? 'All' : `Next ${batchLimit}`} ({concurrency}x)
+              {mode === 'failed'
+                ? `Retry ${batchLimit === 'all' ? 'All' : `Next ${batchLimit}`} Failed`
+                : `Activate Direct Queue (${batchLimit === 'all' ? 'All' : batchLimit})`}
             </span>
           </button>
         </div>

@@ -29,17 +29,14 @@ import {
 import {
   fetchClients,
   fetchExportsList,
-  fetchJobFacetCounts,
   fetchJobsList,
-  fetchPeopleMetrics,
-  fetchRadarBucketCounts,
-  fetchRadarMetrics
+  fetchRadarMetrics,
+  fetchTodayJobsCount
 } from './services/dataService';
 import { apiJson } from './services/apiClient';
 import type {
   AuthUser,
   Client,
-  JobFacetCounts,
   JobFilterState,
   MasterJob,
   Person,
@@ -213,7 +210,8 @@ export default function App() {
   const [totalPeopleCount, setTotalPeopleCount] = useState(0);
 
   const [jobs, setJobs] = useState<MasterJob[]>([]);
-  const [totalJobsCount, setTotalJobsCount] = useState(0);
+  const [jobsHasMore, setJobsHasMore] = useState(false);
+  const [todayJobsCount, setTodayJobsCount] = useState(0);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [jobSearch, setJobSearch] = useState('');
   const [jobPage, setJobPage] = useState(1);
@@ -226,13 +224,6 @@ export default function App() {
     month: 0,
     older: 0,
     all: 0
-  });
-  const [facets, setFacets] = useState<JobFacetCounts>({
-    workplace_type: {},
-    seniority_level: {},
-    employment_type: {},
-    department: {},
-    country_region: {}
   });
 
   const [peopleBridgeDomains, setPeopleBridgeDomains] = useState<string[]>([]);
@@ -326,11 +317,11 @@ export default function App() {
     if (!currentUser) return;
     setMetricsLoading(true);
     fetchRadarMetrics(selectedClientId)
-      .then(setMetrics)
+      .then((res) => {
+        setMetrics(res);
+        setTotalPeopleCount(res.totalPeople || 0);
+      })
       .finally(() => setMetricsLoading(false));
-    fetchPeopleMetrics(selectedClientId)
-      .then((res) => setTotalPeopleCount(res.totalPeople || 0))
-      .catch(() => {});
     fetchExportsList(selectedClientId)
       .then((res) => setPendingExportsCount((res.exports || []).filter((e) => e.status === 'processing').length))
       .catch(() => {});
@@ -352,14 +343,13 @@ export default function App() {
         pageSize: jobPageSize,
         filters
       }),
-      fetchRadarBucketCounts({ clientId: selectedClientId, search: jobSearch, filters }),
-      fetchJobFacetCounts(selectedClientId, jobSearch)
+      fetchTodayJobsCount(selectedClientId)
     ])
-      .then(([listRes, countsRes, facetsRes]) => {
+      .then(([listRes, todayCnt]) => {
         setJobs(listRes.jobs);
-        setTotalJobsCount(listRes.totalCount);
-        setBucketCounts(countsRes);
-        setFacets(facetsRes);
+        setJobsHasMore(listRes.hasMore);
+        setTodayJobsCount(todayCnt);
+        setBucketCounts((prev) => ({ ...prev, today: todayCnt }));
       })
       .finally(() => setJobsLoading(false));
   }, [currentUser, activeTab, bucket, selectedClientId, jobSearch, jobPage, jobPageSize, filters]);
@@ -661,7 +651,8 @@ export default function App() {
           {activeTab === 'jobs' && (
             <RadarJobTable
               jobs={jobs}
-              totalCount={totalJobsCount}
+              hasMore={jobsHasMore}
+              todayCount={todayJobsCount}
               loading={jobsLoading}
               bucket={bucket}
               bucketCounts={bucketCounts}
@@ -682,7 +673,6 @@ export default function App() {
                 setJobPage(1);
               }}
               filters={filters}
-              facets={facets}
               onFiltersChange={(next) => {
                 setFilters(next);
                 setJobPage(1);

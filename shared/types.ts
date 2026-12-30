@@ -153,6 +153,7 @@ export interface MasterCompany {
   error_message?: string | null;
   linkedin_headcount?: number | null;
   contacts_count?: number;
+  active_jobs_count?: number;
   contacts_scanned_at?: string | null;
   last_scanned_at?: string | null;
   created_at: string;
@@ -367,12 +368,16 @@ export interface RadarMetrics {
   clientTamCompanies: number;
   activePoolCompanies: number;
   pendingEnrichmentCompanies: number;
+  enrichingCompanies?: number;
+  failedCompanies?: number;
   blacklistedCompanies: number;
   jobsToday: number;
   jobsWeek: number;
   jobsMonth: number;
   jobsOlder: number;
   totalJobs: number;
+  totalPeople?: number;
+  refreshedAt?: string | null;
 }
 
 export interface RadarBucketCounts {

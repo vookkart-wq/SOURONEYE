@@ -4,7 +4,6 @@ import { fetchViaResidentialProxy, CHROME_UA } from './residentialProxy.ts';
 import { parseBatchJobsHtml, type ParsedSearchJob } from '../../shared/jobHtmlParser.ts';
 import { calculateAccuratePostedDate } from '../../shared/dateUtils.ts';
 import { hydrateAndClassifyJobOnServer } from './enrichmentEngine.ts';
-import { scanCompanyRosterServer } from './leadOcean.ts';
 
 export interface DailyRadarSchedule {
   enabled: boolean;
@@ -311,8 +310,9 @@ export async function backfillUnclassifiedJobsServer(max = 20): Promise<number> 
  * - Cursor-based keyset pagination (never loads 1M rows into RAM)
  * - Concurrent worker pool (default 15 parallel 50-ID batches via DataImpulse)
  * - Adaptive batch splitting (50 -> 10 -> 2 -> 1) only if a 50-ID batch hits LinkedIn's 1,000-result ceiling
- * - Stage 2 targeted hydration, gpt-6-luna classification (concurrency 5), and LeadOcean roster (respecting cooldown locks)
- * - Checkpoints progress in radar_sweep_runs & runs backfillUnclassifiedJobsServer(20)
+ * - Stage 1 discovers & inserts new jobs only; Stage 2 workers hydrate, classify, and fetch LeadOcean asynchronously
+ * - Batches last_scanned_at writes per DB page (instead of per 50-company batch)
+ * - Checkpoints progress in radar_sweep_runs
  */
 export async function executeDailyRadarScan(
   triggerSource = 'scheduled',
@@ -343,15 +343,27 @@ export async function executeDailyRadarScan(
   const BATCH_SIZE = 50;
   const CONCURRENCY = Math.min(Math.max(options.concurrency ?? 15, 1), 40);
 
-  const { count: eligibleCount } = await supabase
-    .from('master_companies')
-    .select('id', { count: 'exact', head: true })
-    .eq('status', 'active_pool')
-    .not('linkedin_company_id', 'is', null);
+  let eligibleCount = 0;
+  const { data: summaryRow, error: summaryErr } = await supabase
+    .from('metrics_summary')
+    .select('active_pool_companies')
+    .eq('scope_key', 'global')
+    .maybeSingle();
+
+  if (!summaryErr && summaryRow) {
+    eligibleCount = Number(summaryRow.active_pool_companies) || 0;
+  } else {
+    const { count } = await supabase
+      .from('master_companies')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'active_pool')
+      .not('linkedin_company_id', 'is', null);
+    eligibleCount = count ?? 0;
+  }
 
   const cappedTotal = options.maxCompaniesPerRun
-    ? Math.min(eligibleCount ?? 0, options.maxCompaniesPerRun)
-    : (eligibleCount ?? 0);
+    ? Math.min(eligibleCount, options.maxCompaniesPerRun)
+    : eligibleCount;
   const expectedBatchesTotal = Math.ceil(cappedTotal / BATCH_SIZE);
 
   const { data: runRow } = await supabase
@@ -398,6 +410,7 @@ export async function executeDailyRadarScan(
       for (let i = 0; i < chunkCompanies.length; i += BATCH_SIZE) {
         batches.push(chunkCompanies.slice(i, i + BATCH_SIZE));
       }
+      const scannedIdsInPage: string[] = [];
 
       let batchIdx = 0;
       const runWorker = async () => {
@@ -476,30 +489,18 @@ export async function executeDailyRadarScan(
                   const { data: inserted } = await supabase
                     .from('master_jobs')
                     .upsert(trulyNew, { onConflict: 'linkedin_job_id', ignoreDuplicates: true })
-                    .select('id, company_id, linkedin_job_id, title, company_name, location');
+                    .select('id');
 
                   if (inserted && inserted.length > 0) {
                     newJobsFound += inserted.length;
-                    // Stage 2: hydrate + classify new jobs with concurrency 5 & check LeadOcean rosters (deduped by company)
-                    await mapWithConcurrency(inserted, 5, async (j) => {
-                      await hydrateAndClassifyJobOnServer(j);
-                    });
-                    const newCompanyIds = Array.from(new Set(inserted.map((j) => j.company_id).filter(Boolean)));
-                    await mapWithConcurrency(newCompanyIds, 3, async (cid) => {
-                      await scanCompanyRosterServer(cid, { clientId: null });
-                    });
+                    // Stage 1/Stage 2 decoupling: background worker hydrates descriptions,
+                    // runs JEV classification, and pulls LeadOcean rosters asynchronously.
                   }
                 }
               }
             }
 
-            await supabase
-              .from('master_companies')
-              .update({ last_scanned_at: new Date().toISOString() })
-              .in(
-                'id',
-                batch.map((c) => c.id)
-              );
+            for (const c of batch) scannedIdsInPage.push(c.id);
           } catch (batchErr: any) {
             errorsCount++;
             console.warn('[RadarEngine] Batch error:', batchErr?.message);
@@ -510,6 +511,17 @@ export async function executeDailyRadarScan(
       };
 
       await Promise.all(Array.from({ length: CONCURRENCY }, () => runWorker()));
+
+      // Batch last_scanned_at updates across the entire DB page (cuts DB writes dramatically)
+      if (scannedIdsInPage.length > 0) {
+        const scanStamp = new Date().toISOString();
+        for (let s = 0; s < scannedIdsInPage.length; s += 1000) {
+          await supabase
+            .from('master_companies')
+            .update({ last_scanned_at: scanStamp })
+            .in('id', scannedIdsInPage.slice(s, s + 1000));
+        }
+      }
 
       if (runId) {
         await supabase

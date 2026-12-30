@@ -45,6 +45,9 @@ const serverEnvSchema = z.object({
   HR_OPS_TOKEN: optionalSecret,
   API_PORT: z.string().default('4000'),
   AUTO_RADAR_WORKER_ENABLED: z.string().default('true'),
+  WORKER_CONCURRENCY: z.string().default('50'),
+  STAGE2_JOB_CONCURRENCY: z.string().default('8'),
+  STAGE2_ROSTER_CONCURRENCY: z.string().default('3'),
   PUBLIC_APP_URL: z.string().url().optional(),
   DATAIMPULSE_PROXY: z
     .string()

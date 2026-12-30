@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Briefcase,
@@ -22,6 +22,7 @@ import {
   Users
 } from 'lucide-react';
 import type { AuthUser, Client } from '@shared/types';
+import { apiJson } from '@/services/apiClient';
 
 export type ActiveTab =
   | 'dashboard'
@@ -93,8 +94,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isCollapsed = false
 }) => {
   const [clientDropdownOpen, setClientDropdownOpen] = useState(false);
+  const [radarBadge, setRadarBadge] = useState('4h Auto');
   const currentClient = clients.find((c) => c.id === selectedClientId);
   const isSuperAdmin = currentUser?.role === 'super_admin';
+
+  useEffect(() => {
+    if (!isSuperAdmin || viewMode !== 'admin') return;
+    let cancelled = false;
+    apiJson<{ enabled?: boolean; intervalHours?: number }>('/api/daily-radar/schedule')
+      .then((s) => {
+        if (cancelled) return;
+        if (s?.enabled === false) setRadarBadge('Paused');
+        else if (s?.intervalHours) setRadarBadge(`${s.intervalHours}h Auto`);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isSuperAdmin, viewMode]);
 
   const handleManageAgenciesClick = () => {
     setClientDropdownOpen(false);
@@ -543,7 +560,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Activity className="w-4 h-4 text-amber-600" />
                   <span>Daily Radar</span>
                 </div>
-                <span className="text-[11px] text-[#64748B] font-mono">4h Auto</span>
+                <span className="text-[11px] text-[#64748B] font-mono">{radarBadge}</span>
               </button>
 
               <button

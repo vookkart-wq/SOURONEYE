@@ -8,12 +8,17 @@ import type { BackgroundJobRecord } from '../shared/types.ts';
 
 const env = getServerEnv();
 const workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 7)}`;
-const WORKER_CONCURRENCY = 50;
+const WORKER_CONCURRENCY = Math.min(Math.max(Number(env.WORKER_CONCURRENCY || 50) || 50, 1), 200);
+const STAGE2_JOB_CONCURRENCY = Math.min(Math.max(Number(env.STAGE2_JOB_CONCURRENCY || 8) || 8, 1), 50);
+const STAGE2_ROSTER_CONCURRENCY = Math.min(Math.max(Number(env.STAGE2_ROSTER_CONCURRENCY || 3) || 3, 1), 20);
 const IDLE_POLL_MS = 15_000;
 const ACTIVE_POLL_MS = 250;
+const MAINTENANCE_INTERVAL_MS = 60 * 60_000; // check hourly; refresh summary once every 24h
 
 let isShuttingDown = false;
 let activeInFlight = 0;
+let _directQueueAvailable: boolean | null = null;
+let _stage2Available: boolean | null = null;
 
 function isPermanentFailureMessage(msg?: string | null): boolean {
   if (!msg) return false;
@@ -179,6 +184,199 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
 let polling = false;
 let pollTimer: NodeJS.Timeout | null = null;
 
+async function drainDirectCompanyQueue(): Promise<boolean> {
+  if (_directQueueAvailable === false || isShuttingDown) return false;
+  const supabase = getServiceSupabase();
+  let processedAny = false;
+
+  while (!isShuttingDown) {
+    const { data: claimed, error } = await supabase.rpc('claim_pending_companies', {
+      p_worker_id: workerId,
+      p_limit: WORKER_CONCURRENCY
+    });
+    if (error) {
+      if (/could not find the function|does not exist/i.test(error.message)) {
+        console.warn('[Worker] Migration 0003 not applied yet (claim_pending_companies missing); direct queue paused.');
+        _directQueueAvailable = false;
+      } else {
+        console.warn('[Worker] claim_pending_companies error:', error.message);
+      }
+      break;
+    }
+    _directQueueAvailable = true;
+    const rows = (claimed || []) as Array<{ id: string; attempts: number; name: string }>;
+    if (rows.length === 0) break;
+
+    processedAny = true;
+    await Promise.all(
+      rows.map(async (row, idx) => {
+        if (idx > 0) {
+          await new Promise((r) => setTimeout(r, idx * (25 + Math.floor(Math.random() * 35))));
+        }
+        activeInFlight++;
+        try {
+          const res = await enrichCompanyServer(row.id, { skipInlineStage2: true });
+          if (res.success || res.blacklisted) {
+            await supabase
+              .from('master_companies')
+              .update({ locked_by: null, locked_at: null, next_retry_at: null })
+              .eq('id', row.id);
+          } else if (!isPermanentFailureMessage(res.error) && row.attempts < 3) {
+            await supabase
+              .from('master_companies')
+              .update({
+                status: 'pending_enrichment',
+                locked_by: null,
+                locked_at: null,
+                next_retry_at: new Date(Date.now() + row.attempts * 30_000).toISOString(),
+                error_message: res.error || 'Transient enrichment failure',
+                updated_at: new Date().toISOString()
+              })
+              .eq('id', row.id);
+          } else {
+            await supabase
+              .from('master_companies')
+              .update({ locked_by: null, locked_at: null, next_retry_at: null })
+              .eq('id', row.id);
+          }
+        } catch (err: any) {
+          const canRetry = row.attempts < 3;
+          await supabase
+            .from('master_companies')
+            .update({
+              status: canRetry ? 'pending_enrichment' : 'failed',
+              locked_by: null,
+              locked_at: null,
+              next_retry_at: canRetry ? new Date(Date.now() + row.attempts * 30_000).toISOString() : null,
+              error_message: err?.message || 'Worker enrichment exception',
+              updated_at: new Date().toISOString()
+            })
+            .eq('id', row.id);
+        } finally {
+          activeInFlight--;
+        }
+      })
+    );
+
+    if (rows.length < WORKER_CONCURRENCY) break;
+  }
+
+  return processedAny;
+}
+
+async function drainStage2Pipelines(): Promise<boolean> {
+  if (_stage2Available === false || isShuttingDown) return false;
+  const supabase = getServiceSupabase();
+  let processedAny = false;
+
+  // Stage 2A: hydrate full LinkedIn descriptions & classify with TypeSafe JEV
+  const { data: jobRows, error: jobErr } = await supabase.rpc('claim_stage2_jobs', {
+    p_limit: STAGE2_JOB_CONCURRENCY
+  });
+  if (jobErr) {
+    if (/could not find the function|does not exist/i.test(jobErr.message)) {
+      _stage2Available = false;
+      return false;
+    }
+    console.warn('[Worker] claim_stage2_jobs error:', jobErr.message);
+  } else {
+    _stage2Available = true;
+    const jobs = (jobRows || []) as Array<{
+      id: string;
+      linkedin_job_id: string;
+      title: string;
+      company_name: string | null;
+      location: string | null;
+      description: string | null;
+    }>;
+    if (jobs.length > 0) {
+      processedAny = true;
+      await Promise.all(
+        jobs.map(async (j) => {
+          activeInFlight++;
+          try {
+            await hydrateAndClassifyJobOnServer(j);
+          } finally {
+            await supabase.from('master_jobs').update({ stage2_locked_at: null }).eq('id', j.id);
+            activeInFlight--;
+          }
+        })
+      );
+    }
+  }
+
+  // Stage 2B: pull LeadOcean employee rosters gently (avoids 429 rate limits)
+  const { data: rosterRows, error: rosterErr } = await supabase.rpc('claim_stage2_roster_companies', {
+    p_limit: STAGE2_ROSTER_CONCURRENCY
+  });
+  if (rosterErr && !/could not find the function|does not exist/i.test(rosterErr.message)) {
+    console.warn('[Worker] claim_stage2_roster_companies error:', rosterErr.message);
+  } else if (rosterRows && rosterRows.length > 0) {
+    processedAny = true;
+    await Promise.all(
+      (rosterRows as Array<{ id: string; name: string }>).map(async (c) => {
+        activeInFlight++;
+        try {
+          await scanCompanyRosterServer(c.id, { clientId: null });
+        } catch (err: any) {
+          console.warn(`[Worker] Stage 2 roster failed (${c.name}):`, err?.message);
+        } finally {
+          await supabase.from('master_companies').update({ locked_at: null }).eq('id', c.id);
+          activeInFlight--;
+        }
+      })
+    );
+  }
+
+  return processedAny;
+}
+
+async function runDailyMaintenance(): Promise<void> {
+  // Re-probe 0003 RPC availability so deploying SQL unlocks queues automatically
+  _directQueueAvailable = null;
+  _stage2Available = null;
+  const supabase = getServiceSupabase();
+
+  // 1. Auto-purge completed/failed background_jobs older than 7 days
+  try {
+    let totalDeleted = 0;
+    for (let i = 0; i < 5; i++) {
+      const { data: deleted, error } = await supabase.rpc('cleanup_old_background_jobs', { p_days: 7 });
+      if (error) break;
+      const n = Number(deleted) || 0;
+      totalDeleted += n;
+      if (n < 10_000) break;
+    }
+    if (totalDeleted > 0) {
+      console.log(`[Worker] Maintenance: purged ${totalDeleted} old background_jobs rows (>7d).`);
+    }
+  } catch (err: any) {
+    console.warn('[Worker] Maintenance cleanup warning:', err?.message);
+  }
+
+  // 2. Refresh 24-hour metrics_summary table only if missing or >= 24h old
+  try {
+    const { data: existing, error: selErr } = await supabase
+      .from('metrics_summary')
+      .select('refreshed_at')
+      .eq('scope_key', 'global')
+      .maybeSingle();
+
+    if (selErr) return; // migration 0003 not run yet
+    const ageMs = existing?.refreshed_at ? Date.now() - Date.parse(existing.refreshed_at) : Infinity;
+    if (ageMs >= 24 * 3600_000) {
+      const { error: refErr } = await supabase.rpc('refresh_metrics_summary', { p_client_id: null });
+      if (refErr) {
+        console.warn('[Worker] Maintenance metrics refresh failed:', refErr.message);
+      } else {
+        console.log('[Worker] Maintenance: refreshed 24h metrics_summary.');
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Worker] Maintenance metrics warning:', err?.message);
+  }
+}
+
 async function drainBackgroundQueue(): Promise<boolean> {
   if (polling || isShuttingDown) return false;
   polling = true;
@@ -207,6 +405,10 @@ async function drainBackgroundQueue(): Promise<boolean> {
 
       if (jobs.length < WORKER_CONCURRENCY) break;
     }
+
+    const directAny = await drainDirectCompanyQueue();
+    const stage2Any = await drainStage2Pipelines();
+    processedAny = processedAny || directAny || stage2Any;
   } catch (err: any) {
     console.warn('[Worker] Queue poll error:', err?.message);
   } finally {
@@ -223,16 +425,23 @@ function scheduleNextPoll(delayMs: number): void {
   }, delayMs);
 }
 
-console.log(`[SouronEye Worker] Starting (${workerId}, concurrency=${WORKER_CONCURRENCY}, idlePollMs=${IDLE_POLL_MS})...`);
+console.log(
+  `[SouronEye Worker] Starting (${workerId}, concurrency=${WORKER_CONCURRENCY}, stage2Jobs=${STAGE2_JOB_CONCURRENCY}, stage2Roster=${STAGE2_ROSTER_CONCURRENCY}, idlePollMs=${IDLE_POLL_MS})...`
+);
 console.log(`[SouronEye Worker] AUTO_RADAR_WORKER_ENABLED=${env.AUTO_RADAR_WORKER_ENABLED}`);
 
 startBackgroundScheduler();
 scheduleNextPoll(500);
+setTimeout(() => runDailyMaintenance().catch(() => {}), 10_000);
+const maintenanceTimer = setInterval(() => {
+  if (!isShuttingDown) runDailyMaintenance().catch(() => {});
+}, MAINTENANCE_INTERVAL_MS);
 
 const shutdown = (sig: string) => {
   if (isShuttingDown) return;
   isShuttingDown = true;
   if (pollTimer) clearTimeout(pollTimer);
+  clearInterval(maintenanceTimer);
   console.log(`[SouronEye Worker] ${sig} received, draining ${activeInFlight} active job(s)...`);
   const deadline = Date.now() + 15_000;
   const waitTimer = setInterval(() => {

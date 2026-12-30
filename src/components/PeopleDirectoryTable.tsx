@@ -18,7 +18,6 @@ import type { Person } from '@shared/types';
 import {
   enrichSinglePerson,
   fetchPeopleList,
-  fetchPeopleMetrics,
   fetchPersonFullDetails,
   verifyPersonEmail
 } from '@/services/dataService';
@@ -72,13 +71,7 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
   refreshTrigger = 0
 }) => {
   const [people, setPeople] = useState<Person[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [metrics, setMetrics] = useState({
-    totalPeople: 0,
-    verifiedEmails: 0,
-    leadershipCount: 0,
-    engineeringCount: 0
-  });
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -121,7 +114,7 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
     })
       .then((res) => {
         setPeople(res.people);
-        setTotalCount(res.totalCount);
+        setHasMore(res.hasMore);
       })
       .catch((err: any) => toast.error(err?.message || 'Failed to load people'))
       .finally(() => setLoading(false));
@@ -141,12 +134,6 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
   useEffect(() => {
     loadPeople();
   }, [loadPeople, refreshTrigger]);
-
-  useEffect(() => {
-    fetchPeopleMetrics(selectedClientId)
-      .then(setMetrics)
-      .catch(() => {});
-  }, [selectedClientId, refreshTrigger]);
 
   const handleFindEmail = async (person: Person) => {
     setVerifyingId(person.id);
@@ -220,46 +207,8 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
-
   return (
     <div className="space-y-4">
-      {/* Metrics Summary Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div className="bg-white rounded-2xl border border-amber-200/80 p-3.5 shadow-2xs">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-bold">
-            Total Contacts
-          </div>
-          <div className="text-lg font-bold font-mono text-slate-900 mt-0.5">
-            {(metrics.totalPeople || totalCount).toLocaleString()}
-          </div>
-        </div>
-        <div className="bg-white rounded-2xl border border-amber-200/80 p-3.5 shadow-2xs">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-bold">
-            Verified Emails
-          </div>
-          <div className="text-lg font-bold font-mono text-emerald-700 mt-0.5">
-            {metrics.verifiedEmails.toLocaleString()}
-          </div>
-        </div>
-        <div className="bg-white rounded-2xl border border-amber-200/80 p-3.5 shadow-2xs">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-bold">
-            Executive &amp; Leadership
-          </div>
-          <div className="text-lg font-bold font-mono text-amber-700 mt-0.5">
-            {metrics.leadershipCount.toLocaleString()}
-          </div>
-        </div>
-        <div className="bg-white rounded-2xl border border-amber-200/80 p-3.5 shadow-2xs">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-bold">
-            Engineering Leaders
-          </div>
-          <div className="text-lg font-bold font-mono text-slate-900 mt-0.5">
-            {metrics.engineeringCount.toLocaleString()}
-          </div>
-        </div>
-      </div>
-
       {/* Filters & Seniority Pills */}
       <div className="bg-white rounded-2xl border border-amber-200/80 p-4 space-y-3 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -268,7 +217,7 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
             <div>
               <h2 className="text-sm font-bold text-slate-900">Decision Makers Directory</h2>
               <p className="text-xs text-slate-500">
-                {totalCount.toLocaleString()} contacts across monitored accounts
+                Contacts across monitored accounts
               </p>
             </div>
           </div>
@@ -554,8 +503,7 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
         <div className="px-4 py-3 border-t border-amber-200/80 bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-600">
           <div className="flex items-center space-x-3">
             <span>
-              Showing <strong className="text-slate-900 font-mono">{people.length}</strong> of{' '}
-              <strong className="text-slate-900 font-mono">{totalCount.toLocaleString()}</strong> contacts
+              Showing <strong className="text-slate-900 font-mono">{people.length}</strong> contacts
             </span>
             <div className="flex items-center space-x-1.5">
               <span>Rows:</span>
@@ -584,11 +532,11 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
               <ChevronLeft className="w-4 h-4" />
             </button>
             <span className="font-mono text-slate-900 font-bold px-1">
-              Page {page} of {totalPages}
+              Page {page}
             </span>
             <button
               type="button"
-              disabled={page >= totalPages || loading}
+              disabled={!hasMore || loading}
               onClick={() => setPage(page + 1)}
               className="p-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-40 cursor-pointer"
             >

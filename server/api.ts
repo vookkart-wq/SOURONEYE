@@ -210,6 +210,27 @@ app.get('/api/admin/ai-portals/status', requireSuperAdmin, (_req, res) => {
 });
 
 // Non-secret active cascade tiers for any authenticated workspace user (hiring-team selection)
+app.post('/api/admin/metrics/recount', requireSuperAdmin, async (req: AuthedRequest, res) => {
+  const clientId = req.body?.clientId ? String(req.body.clientId).trim() : null;
+  if (clientId && !isUuid(clientId)) {
+    res.status(400).json({ error: 'Invalid clientId' });
+    return;
+  }
+  try {
+    const supabase = getServiceSupabase();
+    const { data, error } = await supabase.rpc('refresh_metrics_summary', {
+      p_client_id: clientId || null
+    });
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({ success: true, ...(data || {}) });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Metrics recount failed' });
+  }
+});
+
 app.get('/api/ai-portals/active-tiers', async (_req: AuthedRequest, res) => {
   try {
     const serverEnv = getServerEnv();

@@ -231,8 +231,9 @@ async function mapWithConcurrency<T>(
  * AND automatically fetches LeadOcean employee roster whenever open jobs are found.
  */
 export async function enrichCompanyServer(
-  companyId: string
-): Promise<{ success: boolean; jobsFound: number; error?: string }> {
+  companyId: string,
+  options: { skipInlineStage2?: boolean } = {}
+): Promise<{ success: boolean; jobsFound: number; error?: string; blacklisted?: boolean }> {
   const supabase = getServiceSupabase();
   const { data: comp, error } = await supabase
     .from('master_companies')
@@ -276,7 +277,7 @@ export async function enrichCompanyServer(
           .from('master_companies')
           .update({ status: 'blacklisted', error_message: errMsg, updated_at: new Date().toISOString() })
           .eq('id', comp.id);
-        return { success: false, jobsFound: 0, error: errMsg };
+        return { success: false, jobsFound: 0, error: errMsg, blacklisted: true };
       }
 
       if (profileRes.status === 200 && profileRes.body) {
@@ -295,7 +296,7 @@ export async function enrichCompanyServer(
           .from('master_companies')
           .update({ status: 'failed', error_message: errMsg, updated_at: new Date().toISOString() })
           .eq('id', comp.id);
-        return { success: false, jobsFound: 0, error: errMsg };
+        return { success: false, jobsFound: 0, error: errMsg, blacklisted: true };
       }
     }
 
@@ -364,18 +365,22 @@ export async function enrichCompanyServer(
         .upsert(rows, { onConflict: 'linkedin_job_id', ignoreDuplicates: true })
         .select('id, linkedin_job_id, title, company_name, location, description, jev_classified_at');
 
-      // Hydrate & AI-classify ALL newly discovered jobs immediately (matching V1)
-      const toHydrate = (insertedJobs || []).filter((j) => !j.description || !j.jev_classified_at);
-      await mapWithConcurrency(toHydrate, 5, async (j) => {
-        await hydrateAndClassifyJobOnServer(j);
-      });
+      if (!options.skipInlineStage2) {
+        // Hydrate & AI-classify immediately for single-company manual enrich clicks
+        const toHydrate = (insertedJobs || []).filter((j) => !j.description || !j.jev_classified_at);
+        await mapWithConcurrency(toHydrate, 5, async (j) => {
+          await hydrateAndClassifyJobOnServer(j);
+        });
 
-      // Automatic Employee Roster Fetch: as soon as open jobs are found, pull LeadOcean roster
-      if (!comp.contacts_scanned_at) {
-        await scanCompanyRosterServer(comp.id, { clientId: null }).catch((e: any) =>
-          console.warn(`[EnrichmentEngine] Auto-roster failed for ${comp.name}:`, e?.message)
-        );
+        // Automatic Employee Roster Fetch: as soon as open jobs are found, pull LeadOcean roster
+        if (!comp.contacts_scanned_at) {
+          await scanCompanyRosterServer(comp.id, { clientId: null }).catch((e: any) =>
+            console.warn(`[EnrichmentEngine] Auto-roster failed for ${comp.name}:`, e?.message)
+          );
+        }
       }
+      // When skipInlineStage2=true (background worker), Stage 2 loops hydrate descriptions,
+      // classify with JEV, and fetch LeadOcean rosters asynchronously without stalling worker slots.
     }
 
     await supabase

@@ -22,7 +22,7 @@ import {
 
 interface JobFilterSidebarProps {
   filters: JobFilterState;
-  facets: JobFacetCounts;
+  facets?: JobFacetCounts;
   onChange: (next: JobFilterState) => void;
   onReset: () => void;
   totalFilteredJobs?: number;
@@ -32,10 +32,8 @@ interface JobFilterSidebarProps {
 
 export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
   filters,
-  facets,
   onChange,
   onReset,
-  totalFilteredJobs,
   isOpenMobile = false,
   onCloseMobile
 }) => {
@@ -62,12 +60,11 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
   const renderCheckboxGroup = (
     options: readonly string[],
     filterKey: keyof Omit<JobFilterState, 'locationQuery'>,
-    facetKey: keyof JobFacetCounts
+    _facetKey: keyof JobFacetCounts
   ) => (
     <div className="space-y-1 mt-1">
       {options.map((option) => {
         const isChecked = filters[filterKey].includes(option);
-        const count = facets[facetKey]?.[option] || 0;
         return (
           <label
             key={option}
@@ -86,11 +83,6 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
               />
               <span className="truncate">{option}</span>
             </div>
-            {count > 0 && (
-              <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                {count.toLocaleString()}
-              </span>
-            )}
           </label>
         );
       })}
@@ -131,11 +123,6 @@ export const JobFilterSidebar: React.FC<JobFilterSidebarProps> = ({
                   </span>
                 )}
               </div>
-              {totalFilteredJobs !== undefined && (
-                <div className="text-[10px] font-mono text-slate-400">
-                  {totalFilteredJobs.toLocaleString()} requisitions
-                </div>
-              )}
             </div>
           </div>
 

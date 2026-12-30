@@ -40,7 +40,9 @@ import { JobFilterSidebar } from './JobFilterSidebar';
 
 interface RadarJobTableProps {
   jobs: MasterJob[];
-  totalCount: number;
+  hasMore?: boolean;
+  todayCount?: number;
+  totalCount?: number;
   loading: boolean;
   bucket: RadarBucket;
   bucketCounts: RadarBucketCounts;
@@ -52,7 +54,7 @@ interface RadarJobTableProps {
   onPageChange: (p: number) => void;
   onPageSizeChange?: (size: number) => void;
   filters: JobFilterState;
-  facets: JobFacetCounts;
+  facets?: JobFacetCounts;
   onFiltersChange: (next: JobFilterState) => void;
   onResetFilters: () => void;
   selectedClientId: string | null;
@@ -77,7 +79,8 @@ const BUCKETS: Array<{ id: RadarBucket; label: string; icon: React.ComponentType
 
 export const RadarJobTable: React.FC<RadarJobTableProps> = ({
   jobs,
-  totalCount,
+  hasMore = false,
+  todayCount,
   loading,
   bucket,
   bucketCounts,
@@ -271,9 +274,9 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const allPageSelected = jobs.length > 0 && jobs.every((j) => selectedIds.has(j.id));
   const effectiveExportsCount = exportsList.length > 0 ? exportsList.length : exportsCount ?? 0;
+  const resolvedTodayCount = todayCount ?? bucketCounts.today ?? 0;
 
   const activeFilterDot =
     filters.workplaceTypes.length +
@@ -290,7 +293,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
         facets={facets}
         onChange={onFiltersChange}
         onReset={onResetFilters}
-        totalFilteredJobs={totalCount}
         isOpenMobile={isMobileFilterOpen}
         onCloseMobile={() => setIsMobileFilterOpen(false)}
       />
@@ -303,7 +305,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
             {BUCKETS.map((b) => {
               const Icon = b.icon;
               const active = bucket === b.id;
-              const count = bucketCounts[b.id] ?? 0;
               return (
                 <button
                   key={b.id}
@@ -317,13 +318,15 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
                 >
                   <Icon className="w-3.5 h-3.5" />
                   <span>{b.label}</span>
-                  <span
-                    className={`ml-1 px-1.5 py-0.2 text-[10px] font-mono font-bold rounded-full ${
-                      active ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#64748B]'
-                    }`}
-                  >
-                    {count.toLocaleString()}
-                  </span>
+                  {b.id === 'today' && (
+                    <span
+                      className={`ml-1 px-1.5 py-0.2 text-[10px] font-mono font-bold rounded-full ${
+                        active ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#64748B]'
+                      }`}
+                    >
+                      {resolvedTodayCount.toLocaleString()}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -476,16 +479,14 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
                   {selectedIds.size.toLocaleString()} requisitions selected
                 </span>
               </div>
-              {totalCount > jobs.length && selectedIds.size < totalCount && (
+              {hasMore && (
                 <button
                   type="button"
                   onClick={handleSelectAllMatching}
                   disabled={selectingAllMatching}
                   className="font-bold underline text-[#B45309] hover:text-amber-900 cursor-pointer"
                 >
-                  {selectingAllMatching
-                    ? 'Selecting…'
-                    : `Select all ${totalCount.toLocaleString()} matching requisitions`}
+                  {selectingAllMatching ? 'Selecting…' : 'Select all matching requisitions'}
                 </button>
               )}
               <button
@@ -704,8 +705,7 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
         <div className="p-4 border-t border-amber-200/80 bg-[#F8FAFC] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-[#64748B]">
           <div className="flex items-center space-x-3">
             <span>
-              Showing <strong className="text-[#1E293B] font-mono">{jobs.length}</strong> of{' '}
-              <strong className="text-[#1E293B] font-mono">{totalCount.toLocaleString()}</strong> requisitions
+              Showing <strong className="text-[#1E293B] font-mono">{jobs.length}</strong> requisitions
             </span>
             <div className="flex items-center space-x-1.5">
               <span>Rows:</span>
@@ -732,11 +732,11 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
               <ChevronLeft className="w-4 h-4" />
             </button>
             <span className="font-mono text-[#1E293B] font-bold px-1">
-              Page {page} of {totalPages}
+              Page {page}
             </span>
             <button
               type="button"
-              disabled={page >= totalPages || loading}
+              disabled={!hasMore || loading}
               onClick={() => onPageChange(page + 1)}
               className="p-1.5 rounded-lg border border-amber-200/80 bg-white text-[#1E293B] hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
             >
