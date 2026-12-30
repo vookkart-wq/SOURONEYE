@@ -62,4 +62,33 @@ describe('server auth & proxy security', () => {
     expect(computeLookbackWindowSec(fourDaysAgo, 24)).toBe(604800);
     expect(computeLookbackWindowSec(twelveDaysAgo, 24)).toBe(2592000);
   });
+
+  it('builds and parses TypeSafe JEV System One job classification payloads', async () => {
+    const { buildJevClassificationPayload, parseClassificationResponse } = await import(
+      '../server/services/openaiDecisions.ts'
+    );
+    const payload = buildJevClassificationPayload('Senior Mechanical Engineer - Boston');
+    expect(payload.model).toBe('jev-latest');
+    expect(payload.state).toContain('Senior Mechanical Engineer');
+    expect(payload.questions.seniority_level.type).toBe('choice');
+    expect(Array.isArray(payload.questions.min_years_experience.criteria)).toBe(true);
+
+    const parsed = parseClassificationResponse(
+      JSON.stringify({
+        model: 'jev-1.14.0',
+        answers: {
+          seniority_level: { type: 'choice', choice: 'Mid-Senior level', confidence: 0.96 },
+          employment_type: { type: 'choice', choice: 'Full-time', confidence: 1.0 },
+          workplace_type: { type: 'choice', choice: 'On-site', confidence: 0.92 },
+          department: { type: 'choice', choice: 'Engineering & IT', confidence: 0.98 },
+          country_region: { type: 'choice', choice: 'United States', confidence: 1.0 },
+          min_years_experience: { type: 'score', score: 2.0, confidence: 0.9 }
+        }
+      }),
+      'typesafe_jev'
+    );
+    expect(parsed?.seniority_level).toBe('Mid-Senior level');
+    expect(parsed?.min_years_experience).toBe(3);
+    expect(parsed?.raw?.provider).toBe('typesafe_jev');
+  });
 });

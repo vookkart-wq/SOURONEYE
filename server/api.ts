@@ -197,6 +197,7 @@ app.get('/api/admin/ai-portals/status', requireSuperAdmin, (_req, res) => {
     return `${key.slice(0, 4)}••••••••••••••••••••${key.slice(-4)}`;
   };
   res.json({
+    jev: { configured: !!env.JEV_API_KEY, displayMask: mask(env.JEV_API_KEY) },
     openai: { configured: !!env.OPENAI_API_KEY, displayMask: mask(env.OPENAI_API_KEY) },
     deepseek: { configured: !!env.DEEPSEEK_API_KEY, displayMask: mask(env.DEEPSEEK_API_KEY) },
     openrouter: { configured: !!env.OPENROUTER_API_KEY, displayMask: mask(env.OPENROUTER_API_KEY) },

@@ -50,6 +50,7 @@ const serverEnvSchema = z.object({
     .string()
     .min(1, 'DATAIMPULSE_PROXY is required')
     .refine((v) => v.includes('@'), 'DATAIMPULSE_PROXY must include credentials'),
+  JEV_API_KEY: optionalSecret,
   OPENAI_API_KEY: z.string().min(1, 'OPENAI_API_KEY is required'),
   LEADOCEAN_API_KEY: optionalSecret,
   REOON_API_KEY: optionalSecret,
