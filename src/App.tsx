@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { Toaster, toast } from 'sonner';
+import { Toaster } from 'sonner';
 import {
   AlertCircle,
   AlertTriangle,
@@ -8,7 +8,6 @@ import {
   Info,
   PanelLeftClose,
   PanelLeftOpen,
-  RefreshCw,
   SlidersHorizontal
 } from 'lucide-react';
 import { Sidebar, type ActiveTab } from './components/Sidebar';
@@ -230,7 +229,7 @@ export default function App() {
   const [pendingExportsCount, setPendingExportsCount] = useState(0);
   const [pendingQueueCount, setPendingQueueCount] = useState(0);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
-  const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [refreshTrigger] = useState(0);
 
   // Drawers & Modals
   const [drawerJob, setDrawerJob] = useState<MasterJob | null>(null);
@@ -606,20 +605,6 @@ export default function App() {
                 </button>
               </div>
             )}
-
-            <button
-              type="button"
-              onClick={() => {
-                loadMetricsAndCounts();
-                if (activeTab === 'jobs') loadJobs();
-                else setRefreshTrigger((n) => n + 1);
-                toast.success('Workspace refreshed');
-              }}
-              className="px-3 py-1.5 rounded-xl btn-amber-soft text-xs flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Refresh</span>
-            </button>
           </div>
         </header>
 
