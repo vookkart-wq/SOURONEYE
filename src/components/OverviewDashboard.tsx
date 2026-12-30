@@ -8,15 +8,12 @@ import {
   MapPin,
   Pause,
   Play,
-  RefreshCw,
   ShieldCheck,
   Zap
 } from 'lucide-react';
-import { toast } from 'sonner';
 import {
   fetchJobsList,
-  fetchTopHiringAccountsList,
-  recountMetricsSummary
+  fetchTopHiringAccountsList
 } from '@/services/dataService';
 import type { MasterCompany, MasterJob, RadarBucket, RadarMetrics } from '@shared/types';
 import { formatCompactNumber, formatRelativeTime } from '@shared/dateUtils';
@@ -45,7 +42,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   viewMode,
   isSuperAdmin,
   refreshTrigger = 0,
-  onRefresh,
   onNavigateToJobs,
   onNavigateToCompanies,
   onNavigateToTopHiring,
@@ -62,21 +58,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const [isHovered, setIsHovered] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollPosRef = useRef<number>(0);
-
-  const [recounting, setRecounting] = useState(false);
-
-  const handleRecount = async () => {
-    setRecounting(true);
-    try {
-      await recountMetricsSummary(selectedClientId);
-      onRefresh?.();
-      toast.success('Summary counts refreshed');
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to recount summary metrics');
-    } finally {
-      setRecounting(false);
-    }
-  };
 
   const loadData = useCallback(() => {
     setLoadingTop(true);
@@ -154,29 +135,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
   return (
     <div className="space-y-6 pb-8">
-      {/* 24h Summary Freshness Strip + Manual Recount */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
-        <div className="flex items-center gap-1.5">
-          {metrics?.refreshedAt && (
-            <>
-              <Clock className="w-3.5 h-3.5 text-amber-600" />
-              <span>Updated {formatRelativeTime(metrics.refreshedAt)}</span>
-            </>
-          )}
-        </div>
-        {isSuperAdmin && effectiveViewMode === 'admin' && (
-          <button
-            type="button"
-            disabled={recounting}
-            onClick={handleRecount}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border border-amber-200/80 text-amber-800 font-semibold transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3 h-3 text-amber-600 ${recounting ? 'animate-spin' : ''}`} />
-            <span>{recounting ? 'Recounting…' : 'Recount Now'}</span>
-          </button>
-        )}
-      </div>
-
       {/* 5-Card KPI Row */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">
         {/* 1. Monitored ICP */}
