@@ -694,7 +694,7 @@ export async function generateJobsExportCsv(
       }
     }
 
-    // ── STAGE 4: Write 35-Column Enriched CSV (short headers, backup phones & reasons, JD last) ──
+    // ── STAGE 4: Write 37-Column Enriched CSV (symmetric 7 cols per contact, JD last) ──
     const resolvePerson = (tc?: AiTargetContact | null): Person | undefined => {
       if (!tc) return undefined;
       if (tc.person_id && uniquePeopleMap.has(tc.person_id)) return uniquePeopleMap.get(tc.person_id);
@@ -710,6 +710,9 @@ export async function generateJobsExportCsv(
       const b3 = resolvePerson(targetResult.backups?.[2]);
 
       const primaryEmail = currentEmailForExport(primary);
+      const b1Email = currentEmailForExport(b1);
+      const b2Email = currentEmailForExport(b2);
+      const b3Email = currentEmailForExport(b3);
       const rawRow: Record<string, string> = {
         'Company': masterJob.company_name || '',
         'Role': masterJob.title || '',
@@ -723,29 +726,31 @@ export async function generateJobsExportCsv(
         'Primary Name': primary?.full_name || targetResult.primary?.name || '',
         'Primary Title': primary?.title || targetResult.primary?.title || '',
         'Primary Email': primaryEmail,
-        'Email Status': primaryEmail ? primary?.email_status || 'verified' : '',
+        'Primary Status': primaryEmail ? primary?.email_status || 'verified' : '',
         'Primary Phone': primary?.phone || '',
         'Primary LinkedIn': primary?.linkedin_url || '',
         'Primary Why': targetResult.primary?.reason || '',
-        'Confidence': targetResult.primary?.confidence || '',
 
         'B1 Name': b1?.full_name || targetResult.backups?.[0]?.name || '',
         'B1 Title': b1?.title || targetResult.backups?.[0]?.title || '',
-        'B1 Email': currentEmailForExport(b1),
+        'B1 Email': b1Email,
+        'B1 Status': b1Email ? b1?.email_status || 'verified' : '',
         'B1 Phone': b1?.phone || '',
         'B1 LinkedIn': b1?.linkedin_url || '',
         'B1 Why': targetResult.backups?.[0]?.reason || '',
 
         'B2 Name': b2?.full_name || targetResult.backups?.[1]?.name || '',
         'B2 Title': b2?.title || targetResult.backups?.[1]?.title || '',
-        'B2 Email': currentEmailForExport(b2),
+        'B2 Email': b2Email,
+        'B2 Status': b2Email ? b2?.email_status || 'verified' : '',
         'B2 Phone': b2?.phone || '',
         'B2 LinkedIn': b2?.linkedin_url || '',
         'B2 Why': targetResult.backups?.[1]?.reason || '',
 
         'B3 Name': b3?.full_name || targetResult.backups?.[2]?.name || '',
         'B3 Title': b3?.title || targetResult.backups?.[2]?.title || '',
-        'B3 Email': currentEmailForExport(b3),
+        'B3 Email': b3Email,
+        'B3 Status': b3Email ? b3?.email_status || 'verified' : '',
         'B3 Phone': b3?.phone || '',
         'B3 LinkedIn': b3?.linkedin_url || '',
         'B3 Why': targetResult.backups?.[2]?.reason || '',
