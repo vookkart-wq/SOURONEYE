@@ -146,7 +146,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
             const patched: Person = {
               ...latest,
               work_email: r.verifiedEmail || (hasCurrentEmail ? latest.work_email : undefined),
-              email_status: r.verifiedEmail ? 'verified' : r.emailStatus,
+              email_status: r.emailStatus,
               raw_data: { ...(latest.raw_data || {}), permutation_attempted: true }
             };
             latest = patched;
@@ -249,7 +249,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
           const updated: Person = {
             ...merged,
             work_email: v.verifiedEmail || (hasCurrent ? merged.work_email : undefined),
-            email_status: v.verifiedEmail ? 'verified' : v.emailStatus,
+            email_status: v.emailStatus,
             raw_data: { ...(merged.raw_data || {}), permutation_attempted: true }
           };
           setCurr(updated);
@@ -282,7 +282,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
       const merged: Person = {
         ...curr,
         work_email: res.verifiedEmail || (currentMatches ? curr.work_email : undefined),
-        email_status: res.verifiedEmail ? 'verified' : res.emailStatus,
+        email_status: res.emailStatus,
         raw_data: { ...(curr.raw_data || {}), permutation_attempted: true }
       };
       setCurr(merged);

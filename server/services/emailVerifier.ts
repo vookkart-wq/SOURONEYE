@@ -66,7 +66,7 @@ function extractCleanName(
   };
 }
 
-function pickBestReoonResult(
+export function pickBestReoonResult(
   ordered: ReoonEmailResult[],
   allowSafeCatchAll: boolean
 ): {
@@ -82,7 +82,7 @@ function pickBestReoonResult(
 
   const anyCatchAll = ordered.some(isCatchAllHit);
 
-  // Strict non-catchall check: requires explicit SMTP & MX acceptance and non-catch-all safe/valid
+  // Tier 1: Strict non-catch-all safe/valid mailbox
   const strictSafe = ordered.find(
     (r) =>
       (r.status === 'safe' || r.status === 'valid' || r.is_safe_to_send === true) &&
@@ -101,22 +101,23 @@ function pickBestReoonResult(
     };
   }
 
-  if (allowSafeCatchAll) {
-    const safeCatchAll = ordered.find(
-      (r) =>
-        isCatchAllHit(r) &&
-        r.is_safe_to_send === true &&
-        isCleanMailbox(r) &&
-        r.can_connect_smtp === true &&
-        r.mx_accepts_mail === true
-    );
-    if (safeCatchAll) {
-      return {
-        winner: safeCatchAll,
-        emailStatus: 'catch_all',
-        isCatchAll: true
-      };
-    }
+  // Tier 2: Reoon-confirmed safe-to-send hit on a catch-all domain (e.g. M365 status="safe", is_safe_to_send=true)
+  // Still rejects all ordinary catch_all guesses where is_safe_to_send is false.
+  const reoonSafeCatchAll = ordered.find(
+    (r) =>
+      isCatchAllHit(r) &&
+      (r.status === 'safe' || r.status === 'valid' || allowSafeCatchAll) &&
+      r.is_safe_to_send === true &&
+      isCleanMailbox(r) &&
+      r.can_connect_smtp === true &&
+      r.mx_accepts_mail === true
+  );
+  if (reoonSafeCatchAll) {
+    return {
+      winner: reoonSafeCatchAll,
+      emailStatus: 'catch_all',
+      isCatchAll: true
+    };
   }
 
   return {
@@ -331,7 +332,7 @@ export async function verifyPersonEmailOnServer(
       existingIsCurrent &&
       person.work_email &&
       (person.email_status === 'verified' ||
-        (options.allowSafeCatchAll && person.email_status === 'catch_all'))
+        person.email_status === 'catch_all' && (options.allowSafeCatchAll || person.raw_data?.email?.output?.[0]?.source === 'corporate_permutation'))
     ) {
       return {
         success: true,
