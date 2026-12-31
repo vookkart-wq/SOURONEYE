@@ -72,7 +72,7 @@ const InviteSchema = z.object({
   clientId: z.string().uuid(),
   email: z.string().email(),
   fullName: z.string().min(1),
-  role: z.enum(['agency_admin', 'recruiter', 'hiring_manager']),
+  role: z.enum(['agency_admin', 'recruiter']),
   initialPassword: z.string().min(8).optional().or(z.literal(''))
 });
 
@@ -91,8 +91,8 @@ teamRouter.post('/team/invite', requireTeamManager, async (req: AuthedRequest, r
       res.status(403).json({ error: 'Agency Admins can only invite members to their own workspace.' });
       return;
     }
-    if (role !== 'recruiter' && role !== 'hiring_manager') {
-      res.status(403).json({ error: 'Agency Admins can only invite Recruiter or Hiring Manager roles.' });
+    if (role !== 'recruiter') {
+      res.status(403).json({ error: 'Agency Admins can only invite Team Member seats.' });
       return;
     }
   }

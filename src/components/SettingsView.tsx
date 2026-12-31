@@ -21,7 +21,6 @@ import {
   Server,
   Settings,
   ShieldAlert,
-  ShieldCheck,
   Sliders,
   Sparkles,
   Target,
@@ -147,6 +146,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setActiveTab(initialTab);
   }, [initialTab]);
 
+  useEffect(() => {
+    if (
+      (!isSuperAdmin || effectiveViewMode !== 'admin') &&
+      (activeTab === 'ai' || activeTab === 'agencies' || activeTab === 'ingestion' || activeTab === 'platform')
+    ) {
+      setActiveTab('general');
+    }
+  }, [isSuperAdmin, effectiveViewMode, activeTab]);
+
   // ── 1. General Profile (localStorage) ───────────────────────────────────────
   const profileStorageKey = `souroneye_user_profile_${currentUser?.id || 'default'}`;
   const [profile, setProfile] = useState(() => {
@@ -191,7 +199,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
-  const [inviteRole, setInviteRole] = useState<'agency_admin' | 'recruiter' | 'hiring_manager'>('recruiter');
+  const [inviteRole, setInviteRole] = useState<'agency_admin' | 'recruiter'>('recruiter');
   const [inviteClientId, setInviteClientId] = useState<string>(
     (!isSuperAdmin ? currentUser?.clientId : selectedClientId) || clients[0]?.id || ''
   );
@@ -412,7 +420,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           clientId: targetClientId,
           email: inviteEmail,
           fullName: inviteName,
-          role: isSuperAdmin ? inviteRole : inviteRole === 'hiring_manager' ? 'hiring_manager' : 'recruiter',
+          role: isSuperAdmin ? inviteRole : 'recruiter',
           initialPassword: invitePassword || undefined
         })
       });
@@ -683,7 +691,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       hidden: !isSuperAdmin || effectiveViewMode !== 'admin'
     },
     { id: 'team', label: 'Team & Invites', icon: <Users className="w-3.5 h-3.5" />, hidden: !canManageTeam },
-    { id: 'ai', label: 'AI & Prompts', icon: <Sparkles className="w-3.5 h-3.5" /> },
+    {
+      id: 'ai',
+      label: 'AI & Prompts',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      hidden: !isSuperAdmin || effectiveViewMode !== 'admin'
+    },
     {
       id: 'ingestion',
       label: 'Contact Ingestion',
@@ -1057,11 +1070,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
               <select
                 value={inviteRole}
-                onChange={(e) => setInviteRole(e.target.value as any)}
+                onChange={(e) => setInviteRole(e.target.value as 'agency_admin' | 'recruiter')}
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-white"
               >
-                <option value="recruiter">Recruiter</option>
-                <option value="hiring_manager">Hiring Manager</option>
+                <option value="recruiter">Team Member</option>
                 {isSuperAdmin && <option value="agency_admin">Agency Admin</option>}
               </select>
               <input
@@ -1113,7 +1125,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="font-bold text-slate-900">
                       {m.full_name || m.email}{' '}
                       <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-amber-50 text-amber-800 ml-1">
-                        {m.role}
+                        {m.role === 'super_admin'
+                          ? 'Super Admin'
+                          : m.role === 'agency_admin'
+                          ? 'Agency Admin'
+                          : 'Team Member'}
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500">
@@ -1158,10 +1174,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* ── TAB 4: AI Portals, Cascade & Sourcing Prompt ─────────────────────── */}
-      {activeTab === 'ai' && (
+      {activeTab === 'ai' && isSuperAdmin && effectiveViewMode === 'admin' && (
         <div className="space-y-5 text-xs">
-          {isSuperAdmin && effectiveViewMode === 'admin' ? (
-            <>
+          <>
               {/* Priority & Cascading Failover Engine */}
               <div className="bg-white rounded-2xl border border-amber-200/80 p-6 space-y-5">
                 <div className="border-b border-amber-100 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1409,37 +1424,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </>
-          ) : (
-            <div className="bg-white rounded-2xl border border-amber-200/80 p-6 space-y-4">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-emerald-600" />
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Server-Managed AI Portals</h3>
-                  <p className="text-slate-500">
-                    All AI keys live strictly on the server (.env) and are never exposed to the browser.
-                  </p>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {ALL_PORTALS.map((p) => {
-                  const info = portalStatus[p];
-                  return (
-                    <div key={p} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1">
-                      <div className="font-bold uppercase text-slate-800">{p}</div>
-                      {info?.configured ? (
-                        <div className="text-emerald-700 font-mono text-[11px] flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          {info.displayMask}
-                        </div>
-                      ) : (
-                        <div className="text-slate-400">Not configured in server .env</div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       )}
 

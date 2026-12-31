@@ -182,9 +182,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? 'Master'
       : currentUser?.role === 'agency_admin'
       ? 'Admin'
-      : currentUser?.role === 'hiring_manager'
-      ? 'Manager'
-      : 'Recruiter';
+      : 'Member';
 
   return (
     <aside
