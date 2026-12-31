@@ -230,7 +230,10 @@ async function scanBatchIds(
       } catch (err: any) {
         lastErr = err?.message || 'proxy fetch error';
       }
-      if (attempt < MAX_ATTEMPTS) await new Promise((r) => setTimeout(r, 700 * attempt));
+      if (attempt < MAX_ATTEMPTS) {
+        const backoffMs = 700 * attempt + Math.floor(Math.random() * 800);
+        await new Promise((r) => setTimeout(r, backoffMs));
+      }
     }
     if (res.status !== 200 || isAuthwallOrChallengeHtml(res.body)) {
       console.warn(
@@ -425,6 +428,8 @@ export async function executeDailyRadarScan(
         while (batchIdx < batches.length) {
           const batch = batches[batchIdx++];
           if (!batch) break;
+          // Small random stagger spreads burst pressure across concurrent workers
+          await new Promise((r) => setTimeout(r, 100 + Math.floor(Math.random() * 150)));
 
           const idToCompany = new Map<string, (typeof batch)[number]>();
           const slugToCompany = new Map<string, (typeof batch)[number]>();
@@ -445,8 +450,8 @@ export async function executeDailyRadarScan(
             const numericIds = batch.map((c) => c.linkedin_company_id as string);
             let { jobs: collected, hadError } = await scanBatchAdaptive(numericIds, lookbackSec, 0);
             if (hadError) {
-              // Automatic single retry after brief cooldown before counting as an error
-              await new Promise((r) => setTimeout(r, 2500));
+              // Automatic single retry after jittered cooldown before counting as an error
+              await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
               const retryRes = await scanBatchAdaptive(numericIds, lookbackSec, 0);
               const merged = new Map<string, ParsedSearchJob>();
               for (const j of collected) merged.set(j.jobId, j);

@@ -1841,14 +1841,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="space-y-2 pt-2 border-t border-amber-100">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-slate-700">Recent Automated Sweeps (Server History)</span>
-                  <button
-                    type="button"
-                    onClick={handleRecoverLock}
-                    disabled={recoveringLock}
-                    className="text-[11px] font-semibold text-slate-500 hover:text-amber-700 cursor-pointer"
-                  >
-                    Force Reset Stuck Lock
-                  </button>
                 </div>
                 <div className="overflow-x-auto rounded-xl border border-amber-200/80">
                   <table className="w-full text-left text-[11px] font-mono">
