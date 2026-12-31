@@ -89,7 +89,8 @@ describe('exportFormatter', () => {
       text: 'View Job',
       hyperlink: 'https://www.linkedin.com/jobs/view/123'
     });
-    expect(ws.getRow(2).height).toBe(34);
+    expect(ws.getRow(2).height).toBe(40);
+    expect(ws.getRow(1).height).toBe(36);
     expect(ws.autoFilter).toBe('A1:AI2');
     expect(ws.views[0]).toMatchObject({ state: 'frozen', xSplit: 2, ySplit: 1 });
   });

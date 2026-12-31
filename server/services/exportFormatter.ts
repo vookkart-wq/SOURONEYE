@@ -21,51 +21,51 @@ export const EXPORT_GROUP_COLORS: Record<ExportGroupKey, string> = {
 
 export const EXPORT_COLUMNS: ExportColumnDef[] = [
   // Job & Company (frozen cols A & B: Company, Role)
-  { key: 'Company', group: 'job', width: 24 },
-  { key: 'Role', group: 'job', width: 30 },
-  { key: 'Domain', group: 'job', width: 20 },
-  { key: 'Co. LinkedIn', group: 'job', width: 14, kind: 'url', linkLabel: 'LinkedIn' },
-  { key: 'Job Link', group: 'job', width: 13, kind: 'url', linkLabel: 'View Job' },
-  { key: 'Location', group: 'job', width: 22 },
-  { key: 'Workplace', group: 'job', width: 13 },
-  { key: 'Posted', group: 'job', width: 13, kind: 'date' },
+  { key: 'Company', group: 'job', width: 26 },
+  { key: 'Role', group: 'job', width: 34 },
+  { key: 'Domain', group: 'job', width: 28 },
+  { key: 'Co. LinkedIn', group: 'job', width: 18, kind: 'url', linkLabel: 'LinkedIn' },
+  { key: 'Job Link', group: 'job', width: 16, kind: 'url', linkLabel: 'View Job' },
+  { key: 'Location', group: 'job', width: 25 },
+  { key: 'Workplace', group: 'job', width: 16 },
+  { key: 'Posted', group: 'job', width: 15, kind: 'date' },
 
   // Primary Contact
-  { key: 'Primary Name', group: 'primary', width: 22 },
-  { key: 'Primary Title', group: 'primary', width: 26 },
-  { key: 'Primary Email', group: 'primary', width: 28 },
-  { key: 'Email Status', group: 'primary', width: 14, kind: 'email_status' },
-  { key: 'Primary Phone', group: 'primary', width: 18, kind: 'phone' },
-  { key: 'Primary LinkedIn', group: 'primary', width: 16, kind: 'url', linkLabel: 'LinkedIn' },
-  { key: 'Primary Why', group: 'primary', width: 38 },
-  { key: 'Confidence', group: 'primary', width: 13, kind: 'confidence' },
+  { key: 'Primary Name', group: 'primary', width: 24 },
+  { key: 'Primary Title', group: 'primary', width: 28 },
+  { key: 'Primary Email', group: 'primary', width: 36 },
+  { key: 'Email Status', group: 'primary', width: 18, kind: 'email_status' },
+  { key: 'Primary Phone', group: 'primary', width: 22, kind: 'phone' },
+  { key: 'Primary LinkedIn', group: 'primary', width: 22, kind: 'url', linkLabel: 'LinkedIn' },
+  { key: 'Primary Why', group: 'primary', width: 42 },
+  { key: 'Confidence', group: 'primary', width: 17, kind: 'confidence' },
 
   // Backup 1
-  { key: 'B1 Name', group: 'b1', width: 22 },
-  { key: 'B1 Title', group: 'b1', width: 26 },
-  { key: 'B1 Email', group: 'b1', width: 28 },
-  { key: 'B1 Phone', group: 'b1', width: 18, kind: 'phone' },
-  { key: 'B1 LinkedIn', group: 'b1', width: 14, kind: 'url', linkLabel: 'LinkedIn' },
-  { key: 'B1 Why', group: 'b1', width: 38 },
+  { key: 'B1 Name', group: 'b1', width: 24 },
+  { key: 'B1 Title', group: 'b1', width: 28 },
+  { key: 'B1 Email', group: 'b1', width: 36 },
+  { key: 'B1 Phone', group: 'b1', width: 22, kind: 'phone' },
+  { key: 'B1 LinkedIn', group: 'b1', width: 18, kind: 'url', linkLabel: 'LinkedIn' },
+  { key: 'B1 Why', group: 'b1', width: 42 },
 
   // Backup 2
-  { key: 'B2 Name', group: 'b2', width: 22 },
-  { key: 'B2 Title', group: 'b2', width: 26 },
-  { key: 'B2 Email', group: 'b2', width: 28 },
-  { key: 'B2 Phone', group: 'b2', width: 18, kind: 'phone' },
-  { key: 'B2 LinkedIn', group: 'b2', width: 14, kind: 'url', linkLabel: 'LinkedIn' },
-  { key: 'B2 Why', group: 'b2', width: 38 },
+  { key: 'B2 Name', group: 'b2', width: 24 },
+  { key: 'B2 Title', group: 'b2', width: 28 },
+  { key: 'B2 Email', group: 'b2', width: 36 },
+  { key: 'B2 Phone', group: 'b2', width: 22, kind: 'phone' },
+  { key: 'B2 LinkedIn', group: 'b2', width: 18, kind: 'url', linkLabel: 'LinkedIn' },
+  { key: 'B2 Why', group: 'b2', width: 42 },
 
   // Backup 3
-  { key: 'B3 Name', group: 'b3', width: 22 },
-  { key: 'B3 Title', group: 'b3', width: 26 },
-  { key: 'B3 Email', group: 'b3', width: 28 },
-  { key: 'B3 Phone', group: 'b3', width: 18, kind: 'phone' },
-  { key: 'B3 LinkedIn', group: 'b3', width: 14, kind: 'url', linkLabel: 'LinkedIn' },
-  { key: 'B3 Why', group: 'b3', width: 38 },
+  { key: 'B3 Name', group: 'b3', width: 24 },
+  { key: 'B3 Title', group: 'b3', width: 28 },
+  { key: 'B3 Email', group: 'b3', width: 36 },
+  { key: 'B3 Phone', group: 'b3', width: 22, kind: 'phone' },
+  { key: 'B3 LinkedIn', group: 'b3', width: 18, kind: 'url', linkLabel: 'LinkedIn' },
+  { key: 'B3 Why', group: 'b3', width: 42 },
 
   // Job Description at the far right so contacts stay immediately visible
-  { key: 'JD', group: 'job', width: 46, kind: 'jd' }
+  { key: 'JD', group: 'job', width: 50, kind: 'jd' }
 ];
 
 const LEGACY_HEADER_MAP: Record<string, string> = {
@@ -210,13 +210,15 @@ export async function buildStyledXlsxBufferFromCsv(
 
   // Styled color-coded header row
   const headerRow = ws.getRow(1);
-  headerRow.height = 30;
+  headerRow.height = 36;
   EXPORT_COLUMNS.forEach((col, idx) => {
     const cell = headerRow.getCell(idx + 1);
+    const isCentered =
+      col.kind === 'url' || col.kind === 'date' || col.kind === 'email_status' || col.kind === 'confidence';
     cell.value = col.key;
     cell.font = {
       name: 'Calibri',
-      size: 11,
+      size: 12,
       bold: true,
       color: { argb: 'FFFFFFFF' }
     };
@@ -227,9 +229,8 @@ export async function buildStyledXlsxBufferFromCsv(
     };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: col.kind === 'url' || col.kind === 'date' || col.kind === 'email_status' || col.kind === 'confidence'
-        ? 'center'
-        : 'left',
+      horizontal: isCentered ? 'center' : 'left',
+      indent: isCentered ? 0 : 1,
       wrapText: true
     };
     cell.border = {
@@ -244,13 +245,15 @@ export async function buildStyledXlsxBufferFromCsv(
   rows.forEach((rowObj, rIdx) => {
     const excelRow = ws.addRow(rowObj);
     // Keep row height neat & uniform so huge JDs don't blow out the sheet
-    excelRow.height = 34;
+    excelRow.height = 40;
     const isAlt = rIdx % 2 === 1;
     const baseFill = isAlt ? 'FFF8FAFC' : 'FFFFFFFF';
 
     EXPORT_COLUMNS.forEach((col, cIdx) => {
       const cell = excelRow.getCell(cIdx + 1);
       const rawStr = rowObj[col.key] || '';
+      const isCentered =
+        col.kind === 'url' || col.kind === 'date' || col.kind === 'email_status' || col.kind === 'confidence';
 
       cell.border = THIN_BORDER;
       cell.fill = {
@@ -260,16 +263,14 @@ export async function buildStyledXlsxBufferFromCsv(
       };
       cell.font = {
         name: 'Calibri',
-        size: 10,
+        size: 11,
         color: { argb: 'FF1E293B' },
         bold: col.key === 'Company'
       };
       cell.alignment = {
         vertical: 'middle',
-        horizontal:
-          col.kind === 'url' || col.kind === 'date' || col.kind === 'email_status' || col.kind === 'confidence'
-            ? 'center'
-            : 'left',
+        horizontal: isCentered ? 'center' : 'left',
+        indent: isCentered ? 0 : 1,
         wrapText: true
       };
 
@@ -279,7 +280,7 @@ export async function buildStyledXlsxBufferFromCsv(
           cell.value = { text: col.linkLabel || 'Open Link', hyperlink: href };
           cell.font = {
             name: 'Calibri',
-            size: 10,
+            size: 11,
             color: { argb: 'FF0A66C2' },
             underline: true
           };
@@ -291,7 +292,7 @@ export async function buildStyledXlsxBufferFromCsv(
         const badge = getStatusBadgeStyle(col.kind, rawStr);
         if (badge) {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: badge.fill } };
-          cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: badge.font } };
+          cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: badge.font } };
         }
       } else if (col.kind === 'phone') {
         cell.numFmt = '@';
