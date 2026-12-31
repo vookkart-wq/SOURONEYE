@@ -1,4 +1,5 @@
 import { getServiceSupabase } from '../db.ts';
+import { createPgClient } from '../pgClient.ts';
 import { getServerEnv } from '../env.ts';
 import { fetchViaResidentialProxy, CHROME_UA } from './residentialProxy.ts';
 import { parseBatchJobsHtml, type ParsedSearchJob } from '../../shared/jobHtmlParser.ts';
@@ -213,7 +214,9 @@ async function scanBatchIds(
   for (let p = 0; p < maxPages; p++) {
     const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericIds.join(',')}&geoId=92000000&f_TPR=r${lookbackSec}&sortBy=DD&start=${p * pageSize}`;
     let res = { status: 0, body: '' };
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    let lastErr = '';
+    const MAX_ATTEMPTS = 5;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
         const fetched = await fetchViaResidentialProxy(url, { 'User-Agent': CHROME_UA }, undefined, 5, attempt > 1, {
           retries: 1
@@ -223,12 +226,16 @@ async function scanBatchIds(
         if (fetched.status === 200 && !isChallenge) {
           break;
         }
-      } catch {
-        // retry on fresh IP
+        lastErr = isChallenge ? `authwall/challenge (HTTP ${fetched.status})` : `HTTP ${fetched.status}`;
+      } catch (err: any) {
+        lastErr = err?.message || 'proxy fetch error';
       }
-      if (attempt < 3) await new Promise((r) => setTimeout(r, 700 * attempt));
+      if (attempt < MAX_ATTEMPTS) await new Promise((r) => setTimeout(r, 700 * attempt));
     }
     if (res.status !== 200 || isAuthwallOrChallengeHtml(res.body)) {
+      console.warn(
+        `[RadarEngine] Batch page failed after ${MAX_ATTEMPTS} attempts (${numericIds.length} IDs, start=${p * pageSize}): ${lastErr}`
+      );
       hadError = true;
       break;
     }
@@ -339,9 +346,10 @@ export async function executeDailyRadarScan(
   const lookbackSec = computeLookbackWindowSec(prevSchedule.lastRunAt, prevSchedule.intervalHours);
   await saveScheduleConfig({ status: 'running' });
 
-  const DB_PAGE_SIZE = 2500;
+  // Keep page size <= Supabase PostgREST's 1,000-row ceiling so sweeps never stop early.
+  const DB_PAGE_SIZE = 1000;
   const BATCH_SIZE = 50;
-  const CONCURRENCY = Math.min(Math.max(options.concurrency ?? 15, 1), 40);
+  const CONCURRENCY = Math.min(Math.max(options.concurrency ?? 10, 1), 40);
 
   let eligibleCount = 0;
   const { data: summaryRow, error: summaryErr } = await supabase
@@ -435,7 +443,17 @@ export async function executeDailyRadarScan(
 
           try {
             const numericIds = batch.map((c) => c.linkedin_company_id as string);
-            const { jobs: collected, hadError } = await scanBatchAdaptive(numericIds, lookbackSec, 0);
+            let { jobs: collected, hadError } = await scanBatchAdaptive(numericIds, lookbackSec, 0);
+            if (hadError) {
+              // Automatic single retry after brief cooldown before counting as an error
+              await new Promise((r) => setTimeout(r, 2500));
+              const retryRes = await scanBatchAdaptive(numericIds, lookbackSec, 0);
+              const merged = new Map<string, ParsedSearchJob>();
+              for (const j of collected) merged.set(j.jobId, j);
+              for (const j of retryRes.jobs) merged.set(j.jobId, j);
+              collected = Array.from(merged.values());
+              hadError = retryRes.hadError;
+            }
             if (hadError) errorsCount++;
 
             if (collected.length > 0) {
@@ -546,7 +564,8 @@ export async function executeDailyRadarScan(
       if (options.maxCompaniesPerRun && totalCompanies >= options.maxCompaniesPerRun) {
         break;
       }
-      if (chunkCompanies.length < pageLimit) break;
+      // Do NOT break on chunkCompanies.length < pageLimit: PostgREST max-rows may return fewer rows
+      // than requested. The loop stops safely on chunkCompanies.length === 0 at the top.
     }
 
     // Catch up older unclassified or missing-description ACTIVE jobs
@@ -554,7 +573,17 @@ export async function executeDailyRadarScan(
 
     // Automatically refresh summary totals right after each completed radar sweep
     try {
-      await supabase.rpc('refresh_metrics_summary', { p_client_id: null });
+      if (getServerEnv().DATABASE_URL) {
+        const pgClient = createPgClient();
+        try {
+          await pgClient.connect();
+          await pgClient.query('SELECT public.refresh_metrics_summary(NULL)');
+        } finally {
+          await pgClient.end().catch(() => {});
+        }
+      } else {
+        await supabase.rpc('refresh_metrics_summary', { p_client_id: null });
+      }
     } catch {
       // Non-blocking if metrics_summary isn't available yet
     }

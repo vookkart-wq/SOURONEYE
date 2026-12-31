@@ -482,11 +482,23 @@ export async function generateJobsExportCsv(
 
     for (let i = 0; i < companyIds.length; i += 100) {
       const slice = companyIds.slice(i, i + 100);
-      const { data: peopleRows } = await supabase.from('people').select('*').in('company_id', slice);
-      for (const p of peopleRows || []) {
-        const list = peopleByCompany.get(p.company_id) || [];
-        list.push(p as Person);
-        peopleByCompany.set(p.company_id, list);
+      let offset = 0;
+      const PAGE = 1000;
+      while (true) {
+        const { data: peopleRows } = await supabase
+          .from('people')
+          .select('*')
+          .in('company_id', slice)
+          .order('id', { ascending: true })
+          .range(offset, offset + PAGE - 1);
+        if (!peopleRows || peopleRows.length === 0) break;
+        for (const p of peopleRows) {
+          const list = peopleByCompany.get(p.company_id) || [];
+          list.push(p as Person);
+          peopleByCompany.set(p.company_id, list);
+        }
+        if (peopleRows.length < PAGE) break;
+        offset += PAGE;
       }
     }
 
