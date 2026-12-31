@@ -1,6 +1,7 @@
 import { getServerEnv } from '../env.ts';
 import { getServiceSupabase } from '../db.ts';
 import { cleanCorporateDomain } from '../../shared/emailPermutations.ts';
+import { isCurrentCompanyEmail, pickBestCurrentLeadOceanEmail } from '../../shared/emailDomain.ts';
 import { isRealFullDossier } from '../../shared/dossierParser.ts';
 import { standardizeTitle } from '../../shared/hiringTeamHeuristics.ts';
 import type { IngestionSettings } from '../../shared/types.ts';
@@ -404,11 +405,17 @@ export async function enrichSinglePersonLeadOcean(
       company_linkedin_url: row.master_companies?.linkedin_url || person.master_companies?.linkedin_url
     });
 
-    // DB Cache Check FIRST (0 credits)
+    // DB Cache Check FIRST (0 credits) — only treat as cached hit if email matches current company domain
+    const cachedEmailCtx = {
+      companyDomain: person.master_companies?.domain || person.raw_data?.company?.link?.domain || '',
+      companyName: person.master_companies?.name || person.raw_data?.company?.summary?.name || '',
+      rawData: person.raw_data
+    };
     if (
       !options.forceRefresh &&
       person.work_email &&
       person.email_status === 'verified' &&
+      isCurrentCompanyEmail(person.work_email, cachedEmailCtx) &&
       isRealFullDossier(person)
     ) {
       if (clientId) {
@@ -535,25 +542,27 @@ export async function enrichSinglePersonLeadOcean(
     const contact = enriched.contact_data || {};
     const prof = enriched.profile_data || {};
 
-    const contactEmails: any[] = Array.isArray(contact.contact_emails)
-      ? contact.contact_emails
-      : Array.isArray(contact.emails)
-      ? contact.emails
-      : [];
-    const bestEmailObj =
-      contactEmails.find((e: any) => e?.type === 'work' && (e?.status === 'verified' || e?.status === 'catch_all')) ||
-      contactEmails.find((e: any) => e?.status === 'verified' || e?.status === 'catch_all') ||
-      contactEmails.find((e: any) => e?.type === 'work' && e?.email) ||
-      contactEmails.find((e: any) => e?.email);
+    const updatedRaw = {
+      ...rawData,
+      ...(matchedLeadOceanPerson || {}),
+      ...enriched,
+      linkedin_posts: rawData.linkedin_posts
+    };
 
-    const returnedEmail = bestEmailObj?.email || contact.work_email || null;
-    const workEmail = returnedEmail || person.work_email || null;
+    const emailCtx = {
+      companyDomain: person.master_companies?.domain || updatedRaw?.company?.link?.domain || '',
+      companyName: person.master_companies?.name || updatedRaw?.company?.summary?.name || '',
+      rawData: updatedRaw
+    };
+    const pickedEmail = pickBestCurrentLeadOceanEmail(contact, emailCtx);
+    const existingIsCurrent = isCurrentCompanyEmail(person.work_email, emailCtx);
+
+    const returnedEmail = pickedEmail.currentEmail;
+    const workEmail = returnedEmail || (existingIsCurrent ? person.work_email : null) || null;
 
     const emailStatus = returnedEmail
-      ? bestEmailObj?.status === 'catch_all'
-        ? 'catch_all'
-        : 'verified'
-      : person.work_email
+      ? pickedEmail.currentStatus || 'unverified'
+      : existingIsCurrent && person.work_email
       ? person.email_status || 'verified'
       : 'not_found';
 
@@ -571,13 +580,6 @@ export async function enrichSinglePersonLeadOcean(
     const phone = returnedPhone || person.phone || null;
 
     const hasContactHit = Boolean(returnedEmail || returnedPhone);
-
-    const updatedRaw = {
-      ...rawData,
-      ...(matchedLeadOceanPerson || {}),
-      ...enriched,
-      linkedin_posts: rawData.linkedin_posts
-    };
 
     const primaryExp = contact.contact_current_experiences?.[0] || {};
     const resolvedFullName = prof.profile_full_name || matchedLeadOceanPerson?.profile_data?.profile_full_name || person.full_name;

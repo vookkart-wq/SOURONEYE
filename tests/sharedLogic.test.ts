@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { calculateAccuratePostedDate, formatCompactNumber } from '../shared/dateUtils';
 import { cleanCorporateDomain, generateEmailPermutations } from '../shared/emailPermutations';
 import {
+  classifyEmailCategory,
+  isCurrentCompanyEmail,
+  normalizeLeadOceanEmailStatus,
+  pickBestCurrentLeadOceanEmail
+} from '../shared/emailDomain';
+import {
   cleanJobDescriptionForAi,
   inferSeniorityFromTitle,
   normalizeLinkedInCompanyUrl,
@@ -47,6 +53,88 @@ describe('emailPermutations', () => {
     expect(cleanCorporateDomain('https://www.greenhouse.io/acme', true)).toBe('');
     expect(cleanCorporateDomain('https://www.linkedin.com/company/acme', true)).toBe('');
     expect(cleanCorporateDomain('https://www.namespace.so/careers', true)).toBe('namespace.so');
+  });
+});
+
+describe('emailDomain', () => {
+  it('classifies current, old, school, and personal emails accurately', () => {
+    const dexmateCtx = {
+      companyDomain: 'dexmate.ai',
+      companyName: 'Dexmate',
+      rawData: {
+        contact_data: {
+          contact_current_experiences: [{ current: true, company_name: 'Dexmate', company_domain: 'dexmate.ai' }]
+        },
+        resume_data: {
+          educations: [{ educational_establishment: 'Nanyang Technological University Singapore' }]
+        }
+      }
+    };
+
+    expect(classifyEmailCategory('haozhe.xie@dexmate.ai', dexmateCtx)).toBe('current');
+    expect(classifyEmailCategory('haozhe.xie@eu.dexmate.ai', dexmateCtx)).toBe('current');
+    expect(classifyEmailCategory('haozhe.xie@ntu.edu.sg', dexmateCtx, 'work_other')).toBe('school');
+    expect(classifyEmailCategory('haozhe.xie@tencent.com', dexmateCtx, 'work_other')).toBe('old');
+    expect(classifyEmailCategory('haozhe@gmail.com', dexmateCtx, 'work')).toBe('personal');
+    expect(classifyEmailCategory('haozhe@outlook.co.uk', dexmateCtx)).toBe('personal');
+    expect(isCurrentCompanyEmail('haozhe.xie@ntu.edu.sg', dexmateCtx)).toBe(false);
+  });
+
+  it('accepts LeadOcean verified current-experience alias domains (arix-tech.com / dromeda.com.au)', () => {
+    const arixCtx = {
+      companyDomain: 'arixtech.com',
+      companyName: 'ARIX Technologies',
+      rawData: {
+        contact_data: {
+          contact_current_experiences: [
+            { current: true, company_name: 'ARIX Technologies', company_domain: 'arix-tech.com' }
+          ]
+        }
+      }
+    };
+    expect(classifyEmailCategory('tyler.flanagan@arix-tech.com', arixCtx)).toBe('current');
+
+    const andromedaCtx = {
+      companyDomain: 'andromedarobotics.ai',
+      companyName: 'Andromeda',
+      rawData: {
+        contact_data: {
+          contact_current_experiences: [
+            { current: true, company_name: 'Andromeda', company_domain: 'dromeda.com.au' }
+          ]
+        }
+      }
+    };
+    expect(classifyEmailCategory('erika@dromeda.com.au', andromedaCtx)).toBe('current');
+  });
+
+  it('prefers current-domain verified emails and never treats derived or mismatched emails as verified', () => {
+    expect(normalizeLeadOceanEmailStatus('derived')).toBe('derived');
+    expect(normalizeLeadOceanEmailStatus('unknown')).toBe('unverified');
+    expect(normalizeLeadOceanEmailStatus('catch_all')).toBe('catch_all');
+    expect(normalizeLeadOceanEmailStatus('verified')).toBe('verified');
+
+    const onlySchool = pickBestCurrentLeadOceanEmail(
+      {
+        contact_emails: [{ email: 'haozhe.xie@ntu.edu.sg', type: 'work_other', status: 'catch_all' }]
+      },
+      { companyDomain: 'dexmate.ai', companyName: 'Dexmate' }
+    );
+    expect(onlySchool.currentEmail).toBeNull();
+    expect(onlySchool.hasMismatchedOnly).toBe(true);
+
+    const mixed = pickBestCurrentLeadOceanEmail(
+      {
+        contact_emails: [
+          { email: 'old@tencent.com', type: 'work', status: 'verified', priority: 1 },
+          { email: 'haozhe@dexmate.ai', type: 'work', status: 'derived', priority: 2 }
+        ]
+      },
+      { companyDomain: 'dexmate.ai', companyName: 'Dexmate' }
+    );
+    expect(mixed.currentEmail).toBe('haozhe@dexmate.ai');
+    expect(mixed.currentStatus).toBe('derived');
+    expect(mixed.hasMismatchedOnly).toBe(false);
   });
 });
 

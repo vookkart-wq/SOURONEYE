@@ -1,6 +1,7 @@
 import { getServerEnv } from '../env.ts';
 import { getServiceSupabase } from '../db.ts';
 import { cleanCorporateDomain, generateEmailPermutations } from '../../shared/emailPermutations.ts';
+import { isCurrentCompanyEmail } from '../../shared/emailDomain.ts';
 import type { Person } from '../../shared/types.ts';
 
 export interface ReoonEmailResult {
@@ -283,7 +284,15 @@ export async function verifyPersonEmailOnServer(
       return { success: false, emailStatus: 'error', error: 'Person not found' };
     }
 
+    const emailCtx = {
+      companyDomain: person.master_companies?.domain || person.raw_data?.company?.link?.domain || '',
+      companyName: person.master_companies?.name || person.raw_data?.company?.summary?.name || '',
+      rawData: person.raw_data
+    };
+    const existingIsCurrent = isCurrentCompanyEmail(person.work_email, emailCtx);
+
     if (
+      existingIsCurrent &&
       person.work_email &&
       (person.email_status === 'verified' ||
         (options.allowSafeCatchAll && person.email_status === 'catch_all'))
@@ -297,7 +306,7 @@ export async function verifyPersonEmailOnServer(
       };
     }
 
-    if (!options.forceRetry && person.raw_data?.permutation_attempted && !person.work_email) {
+    if (!options.forceRetry && person.raw_data?.permutation_attempted && !existingIsCurrent) {
       return {
         success: false,
         emailStatus: person.email_status || 'not_found',
@@ -358,8 +367,8 @@ export async function verifyPersonEmailOnServer(
     await supabase
       .from('people')
       .update({
-        work_email: verifiedEmail || person.work_email || null,
-        email_status: verifiedEmail ? emailStatus : emailStatus,
+        work_email: verifiedEmail || (existingIsCurrent ? person.work_email : null),
+        email_status: verifiedEmail ? emailStatus : existingIsCurrent ? person.email_status : emailStatus,
         raw_data: updatedRaw
       })
       .eq('id', person.id);
@@ -427,7 +436,7 @@ export async function verifyPeoplePermutationsBulk(
       | 'work_email'
       | 'email_status'
       | 'raw_data'
-    >
+    > & { company_name?: string | null }
   >,
   clientId: string | null,
   options: { allowSafeCatchAll?: boolean } = {}
@@ -438,27 +447,54 @@ export async function verifyPeoplePermutationsBulk(
   const reoonKey = getServerEnv().REOON_API_KEY;
   if (!reoonKey) return resultsMap;
 
-  const candidates = items.filter((p) => p?.id && (!p.work_email || p.work_email.trim().length === 0));
-  if (candidates.length === 0) return resultsMap;
-
   const supabase = getServiceSupabase();
 
-  const missingDomainCompanyIds = Array.from(
-    new Set(candidates.filter((p) => !p.company_domain && p.company_id).map((p) => p.company_id))
+  const missingCompanyIds = Array.from(
+    new Set(
+      items
+        .filter((p) => p?.id && (!p.company_domain || !p.company_name) && p.company_id)
+        .map((p) => p.company_id)
+    )
   );
   const companyDomainMap = new Map<string, string>();
-  if (missingDomainCompanyIds.length > 0) {
-    for (let i = 0; i < missingDomainCompanyIds.length; i += 200) {
-      const slice = missingDomainCompanyIds.slice(i, i + 200);
-      const { data: comps } = await supabase.from('master_companies').select('id, domain').in('id', slice);
+  const companyNameMap = new Map<string, string>();
+  if (missingCompanyIds.length > 0) {
+    for (let i = 0; i < missingCompanyIds.length; i += 200) {
+      const slice = missingCompanyIds.slice(i, i + 200);
+      const { data: comps } = await supabase
+        .from('master_companies')
+        .select('id, name, domain')
+        .in('id', slice);
       for (const c of comps || []) {
         if (c.domain) {
           const clean = cleanCorporateDomain(c.domain, true);
           if (clean) companyDomainMap.set(c.id, clean);
         }
+        if (c.name) companyNameMap.set(c.id, c.name);
       }
     }
   }
+
+  const getEmailCtx = (p: (typeof items)[number]) => ({
+    companyDomain:
+      p.company_domain ||
+      (p.company_id ? companyDomainMap.get(p.company_id) || '' : '') ||
+      p.raw_data?.company?.link?.domain ||
+      '',
+    companyName:
+      p.company_name ||
+      (p.company_id ? companyNameMap.get(p.company_id) || '' : '') ||
+      p.raw_data?.company?.summary?.name ||
+      '',
+    rawData: p.raw_data
+  });
+
+  const candidates = items.filter((p) => {
+    if (!p?.id) return false;
+    if (!p.work_email || p.work_email.trim().length === 0) return true;
+    return !isCurrentCompanyEmail(p.work_email, getEmailCtx(p));
+  });
+  if (candidates.length === 0) return resultsMap;
 
   const candidateInfoList: Array<{
     person: (typeof candidates)[number];
@@ -468,7 +504,8 @@ export async function verifyPeoplePermutationsBulk(
   const allPermutations: string[] = [];
 
   for (const person of candidates) {
-    if (person.raw_data?.permutation_attempted && !person.work_email) {
+    const existingIsCurrent = isCurrentCompanyEmail(person.work_email, getEmailCtx(person));
+    if (person.raw_data?.permutation_attempted && !existingIsCurrent) {
       resultsMap.set(person.id, {
         personId: person.id,
         emailStatus: person.email_status === 'catch_all' ? 'catch_all' : 'not_found',

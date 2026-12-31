@@ -3,6 +3,7 @@ import Papa from 'papaparse';
 import { getServiceSupabase } from '../db.ts';
 import { getServerEnv } from '../env.ts';
 import { cleanJobDescriptionForAi } from '../../shared/jobHtmlParser.ts';
+import { isCurrentCompanyEmail } from '../../shared/emailDomain.ts';
 import {
   getMaxBackupsForCompanySize,
   rankHiringTeamDeterministic,
@@ -599,7 +600,12 @@ export async function generateJobsExportCsv(
 
       const hasVerified =
         Boolean(merged.work_email) &&
-        merged.email_status === 'verified';
+        merged.email_status === 'verified' &&
+        isCurrentCompanyEmail(merged.work_email, {
+          companyDomain: merged.company_domain,
+          companyName: merged.company_name,
+          rawData: merged.raw_data
+        });
 
       if (!hasVerified) {
         toEnrich.push(merged);
@@ -628,7 +634,14 @@ export async function generateJobsExportCsv(
     // ── STAGE 3.5: Parallel Reoon Bulk Permutation Verification ──
     const missingEmailMap = new Map<string, Person>();
     for (const p of uniquePeopleMap.values()) {
-      if (p?.id && !p.work_email && !missingEmailMap.has(p.id)) {
+      const hasCurrentEmail =
+        Boolean(p?.work_email) &&
+        isCurrentCompanyEmail(p.work_email, {
+          companyDomain: p.company_domain,
+          companyName: p.company_name,
+          rawData: p.raw_data
+        });
+      if (p?.id && !hasCurrentEmail && !missingEmailMap.has(p.id)) {
         missingEmailMap.set(p.id, p);
       }
     }
@@ -642,9 +655,14 @@ export async function generateJobsExportCsv(
         for (const [pId, permRes] of bulkResults.entries()) {
           const current = uniquePeopleMap.get(pId);
           if (current) {
+            const currentMatches = isCurrentCompanyEmail(current.work_email, {
+              companyDomain: current.company_domain,
+              companyName: current.company_name,
+              rawData: current.raw_data
+            });
             const patched: Person = {
               ...current,
-              work_email: permRes.verifiedEmail || current.work_email,
+              work_email: permRes.verifiedEmail || (currentMatches ? current.work_email : undefined),
               email_status: permRes.emailStatus || current.email_status
             };
             uniquePeopleMap.set(pId, patched);
@@ -656,10 +674,21 @@ export async function generateJobsExportCsv(
       }
     }
 
-    // Count unique enriched contacts with email or phone
+    const currentEmailForExport = (p?: Person): string => {
+      if (!p?.work_email) return '';
+      return isCurrentCompanyEmail(p.work_email, {
+        companyDomain: p.company_domain,
+        companyName: p.company_name,
+        rawData: p.raw_data
+      })
+        ? p.work_email
+        : '';
+    };
+
+    // Count unique enriched contacts with current-domain email or phone
     const enrichedIds = new Set<string>();
     for (const p of uniquePeopleMap.values()) {
-      if (p?.id && (p.work_email || p.phone)) {
+      if (p?.id && (currentEmailForExport(p) || p.phone)) {
         enrichedIds.add(p.id);
       }
     }
@@ -679,6 +708,7 @@ export async function generateJobsExportCsv(
       const b2 = resolvePerson(targetResult.backups?.[1]);
       const b3 = resolvePerson(targetResult.backups?.[2]);
 
+      const primaryEmail = currentEmailForExport(primary);
       const rawRow: Record<string, string> = {
         'Company Name': masterJob.company_name || '',
         'Company Domain': masterJob.company_domain || '',
@@ -692,8 +722,8 @@ export async function generateJobsExportCsv(
 
         'Primary Contact Name': primary?.full_name || targetResult.primary?.name || '',
         'Primary Contact Title': primary?.title || targetResult.primary?.title || '',
-        'Primary Contact Email': primary?.work_email || '',
-        'Primary Contact Email Status': primary?.email_status || (primary?.work_email ? 'verified' : ''),
+        'Primary Contact Email': primaryEmail,
+        'Primary Contact Email Status': primaryEmail ? primary?.email_status || 'verified' : '',
         'Primary Contact Phone': primary?.phone || '',
         'Primary Contact LinkedIn': primary?.linkedin_url || '',
         'Primary Contact Reason': targetResult.primary?.reason || '',
@@ -701,19 +731,19 @@ export async function generateJobsExportCsv(
 
         'Backup 1 Name': b1?.full_name || targetResult.backups?.[0]?.name || '',
         'Backup 1 Title': b1?.title || targetResult.backups?.[0]?.title || '',
-        'Backup 1 Email': b1?.work_email || '',
+        'Backup 1 Email': currentEmailForExport(b1),
         'Backup 1 LinkedIn': b1?.linkedin_url || '',
         'Backup 1 Reason': targetResult.backups?.[0]?.reason || '',
 
         'Backup 2 Name': b2?.full_name || targetResult.backups?.[1]?.name || '',
         'Backup 2 Title': b2?.title || targetResult.backups?.[1]?.title || '',
-        'Backup 2 Email': b2?.work_email || '',
+        'Backup 2 Email': currentEmailForExport(b2),
         'Backup 2 LinkedIn': b2?.linkedin_url || '',
         'Backup 2 Reason': targetResult.backups?.[1]?.reason || '',
 
         'Backup 3 Name': b3?.full_name || targetResult.backups?.[2]?.name || '',
         'Backup 3 Title': b3?.title || targetResult.backups?.[2]?.title || '',
-        'Backup 3 Email': b3?.work_email || '',
+        'Backup 3 Email': currentEmailForExport(b3),
         'Backup 3 LinkedIn': b3?.linkedin_url || '',
         'Backup 3 Reason': targetResult.backups?.[2]?.reason || ''
       };

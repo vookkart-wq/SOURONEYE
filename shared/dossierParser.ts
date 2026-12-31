@@ -1,4 +1,5 @@
 import type { MasterJob, Person } from './types';
+import { classifyEmailCategory, type EmailMatchCategory } from './emailDomain';
 
 export interface ParsedDossierExperience {
   title: string;
@@ -97,6 +98,7 @@ export interface ParsedDossierEmail {
   email: string;
   type?: string;
   status?: string;
+  category?: EmailMatchCategory;
 }
 
 export interface ParsedDossierPhone {
@@ -281,16 +283,38 @@ export function parsePersonDossier(person: Person, contextJob?: MasterJob | null
     : [];
   const memberBadges = raw.member_badges || prof.member_badges || {};
 
-  // Emails
+  // Emails (classified against current company domain; current-domain emails sorted first)
+  const emailCtx = {
+    companyDomain:
+      person.company_domain ||
+      raw.company?.link?.domain ||
+      contextJob?.company_domain ||
+      null,
+    companyName:
+      person.company_name ||
+      raw.company?.summary?.name ||
+      raw.company?.name ||
+      contextJob?.company_name ||
+      null,
+    rawData: raw
+  };
   const emailList: ParsedDossierEmail[] = [];
   const seenEmails = new Set<string>();
-  if (person.work_email) {
-    seenEmails.add(person.work_email.toLowerCase());
+  const pushEmail = (addr: string, type?: string, status?: string) => {
+    const clean = String(addr || '').trim();
+    if (!clean || !clean.includes('@')) return;
+    const key = clean.toLowerCase();
+    if (seenEmails.has(key)) return;
+    seenEmails.add(key);
     emailList.push({
-      email: person.work_email,
-      type: 'work',
-      status: person.email_status || 'verified'
+      email: clean,
+      type,
+      status,
+      category: classifyEmailCategory(clean, emailCtx, type)
     });
+  };
+  if (person.work_email) {
+    pushEmail(person.work_email, 'work', person.email_status || 'verified');
   }
   const loEmails: any[] = Array.isArray(contact.contact_emails)
     ? contact.contact_emails
@@ -298,19 +322,22 @@ export function parsePersonDossier(person: Person, contextJob?: MasterJob | null
     ? contact.emails
     : [];
   for (const e of loEmails) {
-    const addr = String(e?.email || '').trim();
-    if (!addr || seenEmails.has(addr.toLowerCase())) continue;
-    seenEmails.add(addr.toLowerCase());
-    emailList.push({ email: addr, type: e?.type, status: e?.status });
+    pushEmail(String(e?.email || ''), e?.type, e?.status);
   }
   if (Array.isArray(raw.email?.output)) {
     for (const e of raw.email.output) {
-      const addr = String(e?.address || '').trim();
-      if (!addr || seenEmails.has(addr.toLowerCase())) continue;
-      seenEmails.add(addr.toLowerCase());
-      emailList.push({ email: addr, type: 'work', status: e?.status?.toLowerCase() });
+      pushEmail(String(e?.address || ''), 'work', e?.status?.toLowerCase());
     }
   }
+  const categoryOrder: Record<EmailMatchCategory, number> = {
+    current: 0,
+    old: 1,
+    school: 2,
+    personal: 3
+  };
+  emailList.sort(
+    (a, b) => (categoryOrder[a.category || 'old'] ?? 1) - (categoryOrder[b.category || 'old'] ?? 1)
+  );
 
   // Phones
   const phoneList: ParsedDossierPhone[] = [];

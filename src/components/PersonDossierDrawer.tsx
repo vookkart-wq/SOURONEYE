@@ -32,6 +32,7 @@ import {
 import { toast } from 'sonner';
 import type { MasterJob, Person } from '@shared/types';
 import { isRealFullDossier, parsePersonDossier } from '@shared/dossierParser';
+import { isCurrentCompanyEmail, type EmailMatchCategory } from '@shared/emailDomain';
 import {
   enrichSinglePerson,
   fetchPersonFullDetails,
@@ -92,39 +93,49 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
         }
       }
 
+      let resolvedCompany: any = null;
       if (latest.company_id) {
-        supabase
+        const { data } = await supabase
           .from('master_companies')
           .select('*')
           .eq('id', latest.company_id)
-          .maybeSingle()
-          .then(({ data }) => {
-            if (!cancelled && data) setDbCompany(data);
-          });
+          .maybeSingle();
+        if (cancelled) return;
+        if (data) {
+          resolvedCompany = data;
+          setDbCompany(data);
+        }
       }
 
-      if (isRealFullDossier(latest)) return;
+      const emailCtx = (p: Person) => ({
+        companyDomain: p.company_domain || resolvedCompany?.domain || contextJob?.company_domain || '',
+        companyName: p.company_name || resolvedCompany?.name || contextJob?.company_name || '',
+        rawData: p.raw_data
+      });
 
-      setEnriching(true);
-      try {
-        const res = await enrichSinglePerson(latest.id, selectedClientId, false);
-        if (!cancelled && res.person) {
-          latest = { ...latest, ...res.person };
-          setCurr(latest);
-          onPersonUpdated(latest);
-          if (latest.work_email) {
-            toast.success(`Verified email unlocked: ${latest.work_email}`, { id: `email-${latest.id}` });
+      if (!isRealFullDossier(latest)) {
+        setEnriching(true);
+        try {
+          const res = await enrichSinglePerson(latest.id, selectedClientId, false);
+          if (!cancelled && res.person) {
+            latest = { ...latest, ...res.person };
+            setCurr(latest);
+            onPersonUpdated(latest);
+            if (latest.work_email && isCurrentCompanyEmail(latest.work_email, emailCtx(latest))) {
+              toast.success(`Verified email unlocked: ${latest.work_email}`, { id: `email-${latest.id}` });
+            }
           }
+        } catch {
+          // Continue to Reoon backup check if LeadOcean returned no verified current-domain email
+        } finally {
+          if (!cancelled) setEnriching(false);
         }
-      } catch {
-        // Continue to Reoon backup check if LeadOcean returned no verified email
-      } finally {
-        if (!cancelled) setEnriching(false);
       }
 
       if (cancelled) return;
 
-      if (!latest.work_email && !latest.raw_data?.permutation_attempted) {
+      const hasCurrentEmail = isCurrentCompanyEmail(latest.work_email, emailCtx(latest));
+      if (!hasCurrentEmail && !latest.raw_data?.permutation_attempted) {
         setVerifyingReoon(true);
         try {
           const r = await verifyPersonEmail(latest.id, selectedClientId, {
@@ -134,7 +145,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
           if (!cancelled) {
             const patched: Person = {
               ...latest,
-              work_email: r.verifiedEmail || latest.work_email || undefined,
+              work_email: r.verifiedEmail || (hasCurrentEmail ? latest.work_email : undefined),
               email_status: r.verifiedEmail ? 'verified' : r.emailStatus,
               raw_data: { ...(latest.raw_data || {}), permutation_attempted: true }
             };
@@ -221,7 +232,12 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
         const merged = { ...curr, ...res.person };
         setCurr(merged);
         onPersonUpdated(merged);
-        if (merged.work_email) {
+        const hasCurrent = isCurrentCompanyEmail(merged.work_email, {
+          companyDomain: merged.company_domain || dbCompany?.domain || contextJob?.company_domain || '',
+          companyName: merged.company_name || dbCompany?.name || contextJob?.company_name || '',
+          rawData: merged.raw_data
+        });
+        if (hasCurrent && merged.work_email) {
           toast.success(`Verified email unlocked: ${merged.work_email}`);
         } else {
           setVerifyingReoon(true);
@@ -232,7 +248,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
           setVerifyingReoon(false);
           const updated: Person = {
             ...merged,
-            work_email: v.verifiedEmail || merged.work_email || undefined,
+            work_email: v.verifiedEmail || (hasCurrent ? merged.work_email : undefined),
             email_status: v.verifiedEmail ? 'verified' : v.emailStatus,
             raw_data: { ...(merged.raw_data || {}), permutation_attempted: true }
           };
@@ -258,9 +274,14 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
         unlockToPipeline: false,
         forceRetry: true
       });
+      const currentMatches = isCurrentCompanyEmail(curr.work_email, {
+        companyDomain: curr.company_domain || dbCompany?.domain || contextJob?.company_domain || '',
+        companyName: curr.company_name || dbCompany?.name || contextJob?.company_name || '',
+        rawData: curr.raw_data
+      });
       const merged: Person = {
         ...curr,
-        work_email: res.verifiedEmail || curr.work_email || undefined,
+        work_email: res.verifiedEmail || (currentMatches ? curr.work_email : undefined),
         email_status: res.verifiedEmail ? 'verified' : res.emailStatus,
         raw_data: { ...(curr.raw_data || {}), permutation_attempted: true }
       };
@@ -297,7 +318,28 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
     }
   };
 
-  const primaryEmail = dossier.emails[0]?.email;
+  const currentEmails = dossier.emails.filter((e) => (e.category || 'current') === 'current');
+  const hasCurrentEmail = currentEmails.length > 0;
+  const emailBadgeMeta: Record<
+    Exclude<EmailMatchCategory, 'current'>,
+    { label: string; className: string; title: string }
+  > = {
+    old: {
+      label: 'Old',
+      className: 'bg-amber-50 text-amber-800 border-amber-200',
+      title: 'Email domain does not match the current company'
+    },
+    school: {
+      label: 'School',
+      className: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+      title: 'Academic or university email domain'
+    },
+    personal: {
+      label: 'Personal',
+      className: 'bg-rose-50 text-rose-700 border-rose-200',
+      title: 'Personal email provider'
+    }
+  };
   const g = dossier.company.headcountGrowth;
   const hasGrowth =
     g &&
@@ -479,7 +521,11 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                     </h3>
                   </div>
                   <span className="text-[11px] font-mono text-slate-500">
-                    {primaryEmail ? 'Verified Direct Contact' : 'Profile Intelligence Record'}
+                    {hasCurrentEmail
+                      ? 'Verified Direct Contact'
+                      : dossier.emails.length > 0
+                      ? 'No Current-Domain Email'
+                      : 'Profile Intelligence Record'}
                   </span>
                 </div>
 
@@ -490,7 +536,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                       <span className="text-[10px] uppercase font-bold text-[#64748B] flex items-center gap-1">
                         <Mail className="w-3.5 h-3.5 text-amber-700" /> Work Email
                       </span>
-                      {!primaryEmail && !enriching && !verifyingReoon && (
+                      {!hasCurrentEmail && !enriching && !verifyingReoon && (
                         <button
                           type="button"
                           onClick={handleVerifyEmailReoon}
@@ -502,28 +548,48 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                     </div>
                     {dossier.emails.length > 0 ? (
                       <div className="space-y-1.5">
-                        {dossier.emails.map((em) => (
-                          <div key={em.email} className="flex items-center justify-between gap-1.5">
-                            <div className="min-w-0">
-                              <div className="font-mono font-semibold text-[#1E293B] truncate">{em.email}</div>
-                              <div className="text-[10px] text-slate-400">
-                                {em.type || 'work'} {em.status ? `• ${em.status}` : ''}
+                        {dossier.emails.map((em) => {
+                          const cat = em.category && em.category !== 'current' ? em.category : null;
+                          const badge = cat ? emailBadgeMeta[cat] : null;
+                          return (
+                            <div key={em.email} className="flex items-center justify-between gap-1.5">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className={`font-mono font-semibold truncate ${
+                                      badge ? 'text-slate-500' : 'text-[#1E293B]'
+                                    }`}
+                                  >
+                                    {em.email}
+                                  </span>
+                                  {badge && (
+                                    <span
+                                      title={badge.title}
+                                      className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wide border shrink-0 ${badge.className}`}
+                                    >
+                                      {badge.label}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {em.type || 'work'} {em.status ? `• ${em.status}` : ''}
+                                </div>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(em.email, 'Email')}
+                                className="p-1 rounded-md text-amber-800 hover:bg-amber-100/80 cursor-pointer shrink-0"
+                                title="Copy email"
+                              >
+                                {copiedValue === em.email ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(em.email, 'Email')}
-                              className="p-1 rounded-md text-amber-800 hover:bg-amber-100/80 cursor-pointer shrink-0"
-                              title="Copy email"
-                            >
-                              {copiedValue === em.email ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     ) : (
                       <div className="text-slate-500">
