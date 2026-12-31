@@ -119,11 +119,21 @@ function findLeadOceanPersonMatch(existing: any, candidates: any[]): any | null 
   return null;
 }
 
+let leadOceanRateLimitUntil = 0;
+
+interface LeadOceanSearchResult {
+  records: any[];
+  failed: boolean;
+  rateLimited: boolean;
+  status?: number;
+  error?: string;
+}
+
 async function fetchLeadOceanSearch(
   apiKey: string,
   filter: Record<string, any>,
   maxRecords = 1000
-): Promise<any[]> {
+): Promise<LeadOceanSearchResult> {
   const capped = Math.min(1000, Math.max(1, maxRecords));
   const results: any[] = [];
   let cursor: string | undefined;
@@ -135,20 +145,66 @@ async function fetchLeadOceanSearch(
     const payload: Record<string, any> = { ...filter, limit: Math.min(100, remaining) };
     if (cursor) payload.cursor = cursor;
 
-    const res = await fetch('https://api.leadocean.io/v1/people/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) break;
-    const json = (await res.json()) as any;
+    let res: Response;
+    try {
+      res = await fetch('https://api.leadocean.io/v1/people/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+        signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify(payload)
+      });
+    } catch (err: any) {
+      return {
+        records: results.slice(0, capped),
+        failed: true,
+        rateLimited: false,
+        error: err?.message || 'LeadOcean network/timeout error'
+      };
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      if (res.status === 429) {
+        leadOceanRateLimitUntil = Date.now() + 5 * 60_000;
+        console.warn(`[LeadOcean] Rate limited (HTTP 429) — pausing roster scans for 5m: ${errText.slice(0, 140)}`);
+        return {
+          records: results.slice(0, capped),
+          failed: true,
+          rateLimited: true,
+          status: 429,
+          error: 'LeadOcean rate limited (HTTP 429)'
+        };
+      }
+      if (res.status >= 500 || res.status === 408 || res.status === 401 || res.status === 403) {
+        console.warn(`[LeadOcean] Search failed (HTTP ${res.status}): ${errText.slice(0, 140)}`);
+        return {
+          records: results.slice(0, capped),
+          failed: true,
+          rateLimited: false,
+          status: res.status,
+          error: `LeadOcean HTTP ${res.status}`
+        };
+      }
+      // Genuine 404/400 (no data) — not a transient limit
+      break;
+    }
+
+    const json = (await res.json().catch(() => null)) as any;
+    if (!json || json.status === 'error') {
+      return {
+        records: results.slice(0, capped),
+        failed: true,
+        rateLimited: false,
+        error: json?.error || json?.message || 'LeadOcean invalid JSON response'
+      };
+    }
     const records = Array.isArray(json.data) ? json.data : [];
     results.push(...records);
     if (!json.meta?.nextCursor || records.length === 0 || results.length >= capped) break;
     cursor = json.meta.nextCursor;
   }
 
-  return results.slice(0, capped);
+  return { records: results.slice(0, capped), failed: false, rateLimited: false };
 }
 
 /**
@@ -242,6 +298,18 @@ export async function scanCompanyRosterServer(
     Math.max(100, Number(effectiveSettings?.maxContactsPerCompany) || 1000)
   );
 
+  // Global 5-minute pause when LeadOcean returned HTTP 429 so queued companies back off cleanly instead of triggering 7-day cooldowns
+  if (!options.forceRefresh && Date.now() < leadOceanRateLimitUntil) {
+    return {
+      success: false,
+      totalFound: 0,
+      contactsSaved: 0,
+      reason: 'rate_limit_cooldown'
+    };
+  }
+
+  const prevScannedAt = comp.contacts_scanned_at || null;
+
   // Lock 4: Stamp claim timestamp
   await supabase
     .from('master_companies')
@@ -249,17 +317,43 @@ export async function scanCompanyRosterServer(
     .eq('id', comp.id);
 
   let loPeople: any[] = [];
+  let searchFailed = false;
+  let searchErr = '';
+
   if (domain) {
-    loPeople = await fetchLeadOceanSearch(apiKey, { domain: [domain] }, maxContacts);
+    const domRes = await fetchLeadOceanSearch(apiKey, { domain: [domain] }, maxContacts);
+    if (domRes.failed) {
+      searchFailed = true;
+      searchErr = domRes.error || 'leadocean_error';
+    } else {
+      loPeople = domRes.records;
+    }
   }
   if (
+    !searchFailed &&
     loPeople.length === 0 &&
     comp.linkedin_url &&
     !comp.linkedin_url.includes('unknown-') &&
     !comp.linkedin_url.includes('pending-')
   ) {
     const cleanLi = comp.linkedin_url.replace(/\/+$/, '');
-    loPeople = await fetchLeadOceanSearch(apiKey, { companyLinkedin: [cleanLi] }, maxContacts);
+    const liRes = await fetchLeadOceanSearch(apiKey, { companyLinkedin: [cleanLi] }, maxContacts);
+    if (liRes.failed) {
+      searchFailed = true;
+      searchErr = liRes.error || 'leadocean_error';
+    } else {
+      loPeople = liRes.records;
+    }
+  }
+
+  // On rate limit (429), 5xx, or timeout: DO NOT stamp contacts_count=0 / 7-day cooldown!
+  // Restore previous contacts_scanned_at and return success:false so worker.ts backs off 15m and retries cleanly after reset.
+  if (searchFailed) {
+    await supabase
+      .from('master_companies')
+      .update({ contacts_scanned_at: prevScannedAt })
+      .eq('id', comp.id);
+    return { success: false, totalFound: 0, contactsSaved: 0, reason: searchErr };
   }
 
   if (loPeople.length === 0) {
@@ -476,17 +570,15 @@ export async function enrichSinglePersonLeadOcean(
 
       let searchCandidates: any[] = [];
       if (compDomain) {
-        searchCandidates = await fetchLeadOceanSearch(apiKey, { domain: [compDomain] }, 50);
+        searchCandidates = (await fetchLeadOceanSearch(apiKey, { domain: [compDomain] }, 50)).records;
       }
       if (searchCandidates.length === 0 && compLi && !compLi.includes('unknown-')) {
-        searchCandidates = await fetchLeadOceanSearch(
-          apiKey,
-          { companyLinkedin: [compLi.replace(/\/+$/, '')] },
-          50
-        );
+        searchCandidates = (
+          await fetchLeadOceanSearch(apiKey, { companyLinkedin: [compLi.replace(/\/+$/, '')] }, 50)
+        ).records;
       }
       if (searchCandidates.length === 0 && compName.length > 3) {
-        searchCandidates = await fetchLeadOceanSearch(apiKey, { companyName: [compName] }, 30);
+        searchCandidates = (await fetchLeadOceanSearch(apiKey, { companyName: [compName] }, 30)).records;
       }
 
       if (searchCandidates.length > 0) {
