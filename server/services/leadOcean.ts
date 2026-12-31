@@ -302,6 +302,10 @@ export async function scanCompanyRosterServer(
 
     const title = primaryExp.job_title || prof.profile_headline || 'Decision Maker';
     const jobLevel = primaryExp.job_seniority?.job_level || null;
+    const rawJobFunc =
+      typeof primaryExp.job_functions?.[0]?.level1?.name === 'string'
+        ? primaryExp.job_functions[0].level1.name.trim()
+        : '';
 
     if (!matchesIngestionSeniority(jobLevel, title, effectiveSettings)) {
       continue;
@@ -326,7 +330,7 @@ export async function scanCompanyRosterServer(
         last_name: lastName || null,
         title,
         standardized_title: standardizeTitle(title),
-        department: primaryExp.company_industry || 'General',
+        department: rawJobFunc || 'General',
         seniority: jobLevel || 'member',
         work_email: null,
         email_status: 'unverified',
@@ -582,6 +586,10 @@ export async function enrichSinglePersonLeadOcean(
     const hasContactHit = Boolean(returnedEmail || returnedPhone);
 
     const primaryExp = contact.contact_current_experiences?.[0] || {};
+    const rawJobFunc =
+      typeof primaryExp.job_functions?.[0]?.level1?.name === 'string'
+        ? primaryExp.job_functions[0].level1.name.trim()
+        : '';
     const resolvedFullName = prof.profile_full_name || matchedLeadOceanPerson?.profile_data?.profile_full_name || person.full_name;
     const resolvedTitle =
       primaryExp.job_title ||
@@ -599,6 +607,7 @@ export async function enrichSinglePersonLeadOcean(
       last_name: prof.profile_last_name || person.last_name,
       title: resolvedTitle,
       standardized_title: standardizeTitle(resolvedTitle),
+      department: rawJobFunc || person.department || 'General',
       linkedin_url: prof.profile_url || effectiveLiUrl || person.linkedin_url,
       work_email: workEmail,
       email_status: emailStatus,

@@ -18,6 +18,7 @@ import {
   getMaxBackupsForCompanySize,
   rankHiringTeamDeterministic
 } from '../shared/hiringTeamHeuristics';
+import { isHeadlineMeaningfullyDifferent, parsePersonDossier } from '../shared/dossierParser';
 import type { Person } from '../shared/types';
 
 describe('dateUtils', () => {
@@ -251,5 +252,69 @@ describe('hiringTeamHeuristics', () => {
     expect(getMaxBackupsForCompanySize(40, '11-50')).toBe(1);
     expect(getMaxBackupsForCompanySize(120, '51-200')).toBe(2);
     expect(getMaxBackupsForCompanySize(500, '201-500')).toBe(3);
+  });
+});
+
+describe('dossierParser headline and department', () => {
+  it('shows headline only when it adds meaningful detail beyond title and company', () => {
+    expect(
+      isHeadlineMeaningfullyDifferent(
+        'R&D Leader of Singapore Office at Dexmate',
+        'R&D Lead of Singapore Office',
+        'Dexmate'
+      )
+    ).toBe(false);
+    expect(
+      isHeadlineMeaningfullyDifferent(
+        'Mechanical Engineer at PetroBot Technologies',
+        'Mechanical Engineer',
+        'Petrobot Technologies'
+      )
+    ).toBe(false);
+    expect(
+      isHeadlineMeaningfullyDifferent(
+        'Infrastructure Engineer | Platform Engineering | Kubernetes',
+        'Senior Software Engineer',
+        'Humanoid'
+      )
+    ).toBe(true);
+    expect(
+      isHeadlineMeaningfullyDifferent(
+        'Electrical Engineer - Tethys Robotics | ETH Startup',
+        'Electrical Engineer',
+        'Tethys Robotics'
+      )
+    ).toBe(true);
+  });
+
+  it('uses job_functions for department instead of company_industry', () => {
+    const person: Person = {
+      id: 'p1',
+      company_id: 'c1',
+      full_name: 'Haozhe Xie',
+      title: 'R&D Lead of Singapore Office',
+      department: 'Robotics Engineering',
+      company_industry: 'Robotics Engineering',
+      raw_data: {
+        profile_data: {
+          profile_headline: 'R&D Leader of Singapore Office at Dexmate'
+        },
+        contact_data: {
+          contact_current_experiences: [
+            {
+              current: true,
+              company_name: 'Dexmate',
+              company_industry: 'Robotics Engineering',
+              job_title: 'R&D Lead of Singapore Office',
+              job_functions: [{ level1: { name: 'Other' } }]
+            }
+          ]
+        }
+      },
+      created_at: '2026-01-01T00:00:00Z'
+    };
+    const parsed = parsePersonDossier(person);
+    expect(parsed.headline).toBeUndefined();
+    expect(parsed.department).toBe('Other');
   });
 });

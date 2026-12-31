@@ -141,6 +141,8 @@ export interface ParsedCompanyIntel {
 }
 
 export interface ParsedPersonDossier {
+  headline?: string;
+  department?: string;
   summary?: string;
   avatarUrl?: string;
   bannerUrl?: string;
@@ -214,6 +216,69 @@ function parseNumberOrUndefined(val: unknown): number | undefined {
     if (!isNaN(n)) return n;
   }
   return undefined;
+}
+
+const HEADLINE_STOPWORDS = new Set([
+  'at',
+  'bei',
+  'of',
+  'the',
+  'and',
+  'for',
+  'in',
+  'a',
+  'an',
+  'to',
+  'de',
+  'en',
+  'y',
+  'inc',
+  'llc',
+  'ltd',
+  'gmbh',
+  'ag',
+  'corp',
+  'corporation',
+  'co',
+  'company'
+]);
+
+function tokenizeHeadlineText(val?: string | null): string[] {
+  if (!val || typeof val !== 'string') return [];
+  return val
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t && !HEADLINE_STOPWORDS.has(t));
+}
+
+export function isHeadlineMeaningfullyDifferent(
+  headline?: string | null,
+  title?: string | null,
+  companyName?: string | null
+): boolean {
+  const cleanHl = (headline || '').trim();
+  if (!cleanHl) return false;
+  const hlTokens = tokenizeHeadlineText(cleanHl);
+  if (hlTokens.length === 0) return false;
+
+  const titleTokens = tokenizeHeadlineText(title);
+  const companyTokens = new Set(tokenizeHeadlineText(companyName));
+  if (titleTokens.length === 0) return true;
+
+  const isCovered = (tok: string): boolean => {
+    if (companyTokens.has(tok)) return true;
+    return titleTokens.some(
+      (tt) =>
+        tt === tok ||
+        (tok.length >= 4 && tt.length >= 4 && (tok.startsWith(tt) || tt.startsWith(tok)))
+    );
+  };
+
+  return hlTokens.some((tok) => !isCovered(tok));
 }
 
 export function isRealFullDossier(personOrRaw?: Person | Record<string, any> | null): boolean {
@@ -757,7 +822,36 @@ export function parsePersonDossier(person: Person, contextJob?: MasterJob | null
     (typeof raw.picture === 'string' ? raw.picture : undefined) ||
     undefined;
 
+  const rawHeadline = typeof prof.profile_headline === 'string' ? prof.profile_headline.trim() : '';
+  const resolvedCompanyName =
+    person.company_name || primaryCur.company_name || compSummary.name || compRaw.name || contextJob?.company_name;
+  const headline = isHeadlineMeaningfullyDifferent(rawHeadline, person.title || primaryCur.job_title, resolvedCompanyName)
+    ? rawHeadline
+    : undefined;
+
+  const rawJobFunc =
+    typeof primaryCur.job_functions?.[0]?.level1?.name === 'string'
+      ? primaryCur.job_functions[0].level1.name.trim()
+      : '';
+  const industryVal = (
+    person.company_industry ||
+    primaryCur.company_industry ||
+    compSummary.industry ||
+    compRaw.industry ||
+    ''
+  )
+    .toLowerCase()
+    .trim();
+  const department =
+    rawJobFunc ||
+    (person.department && person.department.toLowerCase().trim() !== industryVal
+      ? person.department
+      : undefined) ||
+    'General';
+
   return {
+    headline,
+    department,
     summary: prof.profile_summary || prof.summary || legacyProfile.summary || undefined,
     avatarUrl,
     bannerUrl,

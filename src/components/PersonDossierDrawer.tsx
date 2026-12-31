@@ -421,6 +421,14 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                   </>
                 )}
               </div>
+              {dossier.headline && (
+                <p
+                  title={dossier.headline}
+                  className="text-[11px] text-slate-500 italic truncate mt-0.5"
+                >
+                  {dossier.headline}
+                </p>
+              )}
             </div>
           </div>
 
@@ -684,7 +692,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                   <div className="p-2.5 rounded-xl bg-white border border-amber-200/60">
                     <span className="text-[10px] text-slate-500 block uppercase font-bold">Department</span>
                     <span className="font-semibold text-[#1E293B] mt-0.5 block truncate">
-                      {curr.department || 'General'}
+                      {dossier.department || 'General'}
                     </span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-white border border-amber-200/60">
@@ -785,9 +793,21 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                               <span className="font-bold text-xs text-[#1E293B] block leading-snug">
                                 {exp.title}
                               </span>
-                              <span className="text-[11px] font-semibold text-amber-900 block">
-                                {exp.company}
-                              </span>
+                              {exp.companyUrl ? (
+                                <a
+                                  href={exp.companyUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[11px] font-semibold text-amber-900 hover:underline inline-flex items-center gap-1"
+                                >
+                                  <span className="truncate">{exp.company}</span>
+                                  <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
+                                </a>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-amber-900 block">
+                                  {exp.company}
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div className="text-right shrink-0 text-[10px] text-[#64748B] font-mono">
@@ -1001,6 +1021,9 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                             <span className="font-bold text-[#1E293B] block">{aw.title}</span>
                             {aw.issuer && (
                               <span className="text-amber-900 font-medium text-[11px] block">{aw.issuer}</span>
+                            )}
+                            {aw.date && (
+                              <span className="text-[10px] text-slate-400 font-mono block">{aw.date}</span>
                             )}
                             {aw.description && <p className="text-[11px] text-slate-600">{aw.description}</p>}
                           </div>
