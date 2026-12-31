@@ -171,42 +171,78 @@ async function runSingleReoonBulkTask(
   results: Record<string, ReoonEmailResult>;
   error?: string;
 }> {
+  const startedAt = Date.now();
+  const safeName = taskName.slice(0, 40);
   const createRes = await fetch('https://emailverifier.reoon.com/api/v1/create-bulk-verification-task/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(20_000),
     body: JSON.stringify({
-      name: taskName.slice(0, 40),
+      name: safeName,
       emails,
       key: reoonKey
     })
   });
 
   if (!createRes.ok && createRes.status !== 201) {
-    return { ok: false, results: {}, error: `Reoon HTTP ${createRes.status}` };
+    const errText = await createRes.text().catch(() => '');
+    const msg = `Reoon HTTP ${createRes.status}: ${errText.slice(0, 120)}`;
+    console.warn(`[Reoon] Create failed for "${safeName}" (${emails.length} emails): ${msg}`);
+    return { ok: false, results: {}, error: msg };
   }
   const createData = (await createRes.json()) as any;
   if (createData.status !== 'success' || !createData.task_id) {
-    return { ok: false, results: {}, error: createData.reason || 'Failed to create Reoon task' };
+    const msg = createData.reason || 'Failed to create Reoon task';
+    console.warn(`[Reoon] Create rejected for "${safeName}": ${msg}`);
+    return { ok: false, results: {}, error: msg };
   }
 
-  for (let i = 0; i < 20; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    const pollRes = await fetch(
-      `https://emailverifier.reoon.com/api/v1/get-result-bulk-verification-task/?key=${encodeURIComponent(
-        reoonKey
-      )}&task_id=${encodeURIComponent(String(createData.task_id))}`
-    );
-    if (!pollRes.ok) continue;
-    const pollJson = (await pollRes.json()) as any;
+  const taskId = String(createData.task_id);
+  // Single-person dossier checks get 60s; bulk export batches get 5 minutes so credits aren't wasted on timeouts.
+  const isBulk = emails.length > 20;
+  const maxPolls = isBulk ? 150 : 30;
+  const pollIntervalMs = 2000;
+  console.log(`[Reoon] Task ${taskId} submitted (${emails.length} emails, max ${maxPolls * 2}s) "${safeName}"`);
+
+  for (let i = 0; i < maxPolls; i++) {
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+    let pollJson: any;
+    try {
+      const pollRes = await fetch(
+        `https://emailverifier.reoon.com/api/v1/get-result-bulk-verification-task/?key=${encodeURIComponent(
+          reoonKey
+        )}&task_id=${encodeURIComponent(taskId)}`,
+        { signal: AbortSignal.timeout(15_000) }
+      );
+      if (!pollRes.ok) continue;
+      pollJson = (await pollRes.json()) as any;
+    } catch {
+      continue;
+    }
+
+    const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
     if (pollJson.status === 'completed') {
+      console.log(
+        `[Reoon] Task ${taskId} completed in ${elapsedSec}s (${pollJson.count_checked ?? emails.length}/${pollJson.count_total ?? emails.length})`
+      );
       return { ok: true, results: pollJson.results || {} };
     }
     if (pollJson.status === 'error') {
-      return { ok: false, results: {}, error: pollJson.reason || 'Reoon task error' };
+      const msg = pollJson.reason || 'Reoon task error';
+      console.warn(`[Reoon] Task ${taskId} failed after ${elapsedSec}s: ${msg}`);
+      return { ok: false, results: {}, error: msg };
+    }
+    if (isBulk && (i + 1) % 15 === 0) {
+      console.log(
+        `[Reoon] Task ${taskId} still running (${elapsedSec}s, ${pollJson.progress_percentage ?? '?'}%, ${pollJson.count_checked ?? '?'}/${pollJson.count_total ?? emails.length})`
+      );
     }
   }
 
-  return { ok: false, results: {}, error: 'Reoon verification timed out' };
+  const totalSec = Math.round((Date.now() - startedAt) / 1000);
+  const msg = `Reoon task ${taskId} timed out after ${totalSec}s`;
+  console.warn(`[Reoon] ${msg}`);
+  return { ok: false, results: {}, error: msg };
 }
 
 async function runChunkedReoonBulkTasks(
@@ -551,6 +587,18 @@ export async function verifyPeoplePermutationsBulk(
   );
 
   if (!bulk.ok) {
+    console.warn(
+      `[Reoon] Bulk permutation failed for ${candidateInfoList.length} contacts (${deduplicatedPermutations.length} emails): ${bulk.error || 'unknown error'}`
+    );
+    await supabase.from('api_credit_ledger').insert({
+      client_id: clientId,
+      provider: 'reoon',
+      operation: 'permutation_verify',
+      credits_used: 0,
+      cost_usd: 0,
+      target_name: `Batch failed (${candidateInfoList.length} contacts): ${(bulk.error || 'timeout').slice(0, 100)}`,
+      status: 'error'
+    });
     return resultsMap;
   }
 
