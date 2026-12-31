@@ -266,39 +266,6 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
     }
   };
 
-  const handleVerifyEmailReoon = async () => {
-    setVerifyingReoon(true);
-    try {
-      const res = await verifyPersonEmail(curr.id, selectedClientId, {
-        allowSafeCatchAll: false,
-        unlockToPipeline: false,
-        forceRetry: true
-      });
-      const currentMatches = isCurrentCompanyEmail(curr.work_email, {
-        companyDomain: curr.company_domain || dbCompany?.domain || contextJob?.company_domain || '',
-        companyName: curr.company_name || dbCompany?.name || contextJob?.company_name || '',
-        rawData: curr.raw_data
-      });
-      const merged: Person = {
-        ...curr,
-        work_email: res.verifiedEmail || (currentMatches ? curr.work_email : undefined),
-        email_status: res.emailStatus,
-        raw_data: { ...(curr.raw_data || {}), permutation_attempted: true }
-      };
-      setCurr(merged);
-      onPersonUpdated(merged);
-      if (res.verifiedEmail) {
-        toast.success(`Verified email: ${res.verifiedEmail}`);
-      } else {
-        toast.info(`Reoon check complete: ${res.emailStatus}`);
-      }
-    } catch (err: any) {
-      toast.error(err?.message || 'Email verification failed');
-    } finally {
-      setVerifyingReoon(false);
-    }
-  };
-
   const handleUnlockPhone = async () => {
     setUnlockingMobile(true);
     try {
@@ -540,20 +507,9 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {/* Work Emails */}
                   <div className="p-3.5 rounded-xl bg-slate-50/70 border border-amber-200/60 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] uppercase font-bold text-[#64748B] flex items-center gap-1">
-                        <Mail className="w-3.5 h-3.5 text-amber-700" /> Work Email
-                      </span>
-                      {!hasCurrentEmail && !enriching && !verifyingReoon && (
-                        <button
-                          type="button"
-                          onClick={handleVerifyEmailReoon}
-                          className="text-[10px] font-bold text-amber-800 hover:underline cursor-pointer"
-                        >
-                          Run Reoon
-                        </button>
-                      )}
-                    </div>
+                    <span className="text-[10px] uppercase font-bold text-[#64748B] flex items-center gap-1">
+                      <Mail className="w-3.5 h-3.5 text-amber-700" /> Work Email
+                    </span>
                     {dossier.emails.length > 0 ? (
                       <div className="space-y-1.5">
                         {dossier.emails.map((em) => {
@@ -605,7 +561,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                           ? 'Checking LeadOcean…'
                           : verifyingReoon
                           ? 'Checking Reoon…'
-                          : `Not found (${curr.email_status || 'unverified'})`}
+                          : 'No work email found'}
                       </div>
                     )}
                   </div>
