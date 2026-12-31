@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { getServiceSupabase } from '../db.ts';
 import { resolveScopedClientId, type AuthedRequest } from '../auth.ts';
 import { generateJobsExportCsv } from '../services/exportService.ts';
+import { buildStyledXlsxBufferFromCsv } from '../services/exportFormatter.ts';
 
 export const exportsRouter = Router();
 
@@ -212,9 +213,27 @@ exportsRouter.get('/exports/:id/download', async (req: AuthedRequest, res) => {
     return;
   }
 
-  const safeFilename = row.name.replace(/[^a-zA-Z0-9._-]+/g, '_') + '.csv';
+  const format = String(req.query.format || 'csv').toLowerCase() === 'xlsx' ? 'xlsx' : 'csv';
+  const baseName = row.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
+
+  if (format === 'xlsx') {
+    try {
+      const buffer = await buildStyledXlsxBufferFromCsv(row.csv_content, row.name || 'SouronEye Leads');
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}.xlsx"`);
+      res.send(buffer);
+      return;
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to build Excel workbook' });
+      return;
+    }
+  }
+
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${baseName}.csv"`);
   res.send(row.csv_content);
 });
 

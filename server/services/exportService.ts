@@ -12,6 +12,7 @@ import {
 import type { AiTargetContact, AiTargetContactsResult, MasterJob, Person } from '../../shared/types.ts';
 import { enrichSinglePersonLeadOcean, scanCompanyRosterServer } from './leadOcean.ts';
 import { verifyPeoplePermutationsBulk } from './emailVerifier.ts';
+import { formatCleanExportDate } from './exportFormatter.ts';
 
 const inFlightExports = new Set<string>();
 
@@ -693,7 +694,7 @@ export async function generateJobsExportCsv(
       }
     }
 
-    // ── STAGE 4: Write 29-Column Enriched CSV ──
+    // ── STAGE 4: Write 35-Column Enriched CSV (short headers, backup phones & reasons, JD last) ──
     const resolvePerson = (tc?: AiTargetContact | null): Person | undefined => {
       if (!tc) return undefined;
       if (tc.person_id && uniquePeopleMap.has(tc.person_id)) return uniquePeopleMap.get(tc.person_id);
@@ -710,42 +711,46 @@ export async function generateJobsExportCsv(
 
       const primaryEmail = currentEmailForExport(primary);
       const rawRow: Record<string, string> = {
-        'Company Name': masterJob.company_name || '',
-        'Company Domain': masterJob.company_domain || '',
-        'Company LinkedIn URL': companyObj?.linkedin_url || '',
-        'Job Title': masterJob.title || '',
-        'Job URL': masterJob.job_url || '',
+        'Company': masterJob.company_name || '',
+        'Role': masterJob.title || '',
+        'Domain': masterJob.company_domain || '',
+        'Co. LinkedIn': companyObj?.linkedin_url || '',
+        'Job Link': masterJob.job_url || '',
         'Location': masterJob.location || 'Not specified',
-        'Workplace Type': masterJob.workplace_type || '',
-        'Posted Date': masterJob.posted_date || '',
-        'Job Description': (masterJob.description || '').replace(/\s+/g, ' ').trim(),
+        'Workplace': masterJob.workplace_type || '',
+        'Posted': formatCleanExportDate(masterJob.posted_date),
 
-        'Primary Contact Name': primary?.full_name || targetResult.primary?.name || '',
-        'Primary Contact Title': primary?.title || targetResult.primary?.title || '',
-        'Primary Contact Email': primaryEmail,
-        'Primary Contact Email Status': primaryEmail ? primary?.email_status || 'verified' : '',
-        'Primary Contact Phone': primary?.phone || '',
-        'Primary Contact LinkedIn': primary?.linkedin_url || '',
-        'Primary Contact Reason': targetResult.primary?.reason || '',
-        'Primary Contact Confidence': targetResult.primary?.confidence || '',
+        'Primary Name': primary?.full_name || targetResult.primary?.name || '',
+        'Primary Title': primary?.title || targetResult.primary?.title || '',
+        'Primary Email': primaryEmail,
+        'Email Status': primaryEmail ? primary?.email_status || 'verified' : '',
+        'Primary Phone': primary?.phone || '',
+        'Primary LinkedIn': primary?.linkedin_url || '',
+        'Primary Why': targetResult.primary?.reason || '',
+        'Confidence': targetResult.primary?.confidence || '',
 
-        'Backup 1 Name': b1?.full_name || targetResult.backups?.[0]?.name || '',
-        'Backup 1 Title': b1?.title || targetResult.backups?.[0]?.title || '',
-        'Backup 1 Email': currentEmailForExport(b1),
-        'Backup 1 LinkedIn': b1?.linkedin_url || '',
-        'Backup 1 Reason': targetResult.backups?.[0]?.reason || '',
+        'B1 Name': b1?.full_name || targetResult.backups?.[0]?.name || '',
+        'B1 Title': b1?.title || targetResult.backups?.[0]?.title || '',
+        'B1 Email': currentEmailForExport(b1),
+        'B1 Phone': b1?.phone || '',
+        'B1 LinkedIn': b1?.linkedin_url || '',
+        'B1 Why': targetResult.backups?.[0]?.reason || '',
 
-        'Backup 2 Name': b2?.full_name || targetResult.backups?.[1]?.name || '',
-        'Backup 2 Title': b2?.title || targetResult.backups?.[1]?.title || '',
-        'Backup 2 Email': currentEmailForExport(b2),
-        'Backup 2 LinkedIn': b2?.linkedin_url || '',
-        'Backup 2 Reason': targetResult.backups?.[1]?.reason || '',
+        'B2 Name': b2?.full_name || targetResult.backups?.[1]?.name || '',
+        'B2 Title': b2?.title || targetResult.backups?.[1]?.title || '',
+        'B2 Email': currentEmailForExport(b2),
+        'B2 Phone': b2?.phone || '',
+        'B2 LinkedIn': b2?.linkedin_url || '',
+        'B2 Why': targetResult.backups?.[1]?.reason || '',
 
-        'Backup 3 Name': b3?.full_name || targetResult.backups?.[2]?.name || '',
-        'Backup 3 Title': b3?.title || targetResult.backups?.[2]?.title || '',
-        'Backup 3 Email': currentEmailForExport(b3),
-        'Backup 3 LinkedIn': b3?.linkedin_url || '',
-        'Backup 3 Reason': targetResult.backups?.[2]?.reason || ''
+        'B3 Name': b3?.full_name || targetResult.backups?.[2]?.name || '',
+        'B3 Title': b3?.title || targetResult.backups?.[2]?.title || '',
+        'B3 Email': currentEmailForExport(b3),
+        'B3 Phone': b3?.phone || '',
+        'B3 LinkedIn': b3?.linkedin_url || '',
+        'B3 Why': targetResult.backups?.[2]?.reason || '',
+
+        'JD': (masterJob.description || '').replace(/\s+/g, ' ').trim()
       };
       const safeRow: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawRow)) {

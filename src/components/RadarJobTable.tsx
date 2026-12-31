@@ -247,10 +247,10 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
     }
   };
 
-  const handleQuickDownload = async (item: any) => {
-    setDownloadingExportId(item.id);
+  const handleQuickDownload = async (item: any, format: 'xlsx' | 'csv') => {
+    setDownloadingExportId(`${item.id}:${format}`);
     try {
-      const res = await apiFetch(`/api/exports/${item.id}/download`);
+      const res = await apiFetch(`/api/exports/${item.id}/download?format=${format}`);
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         throw new Error(errText || `Download failed (${res.status})`);
@@ -259,7 +259,8 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const safeName = String(item.name || 'export').replace(/[^a-zA-Z0-9._-]+/g, '_') + '.csv';
+      const safeName =
+        String(item.name || 'export').replace(/[^a-zA-Z0-9._-]+/g, '_') + `.${format}`;
       a.download = safeName;
       document.body.appendChild(a);
       a.click();
@@ -267,7 +268,7 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
       URL.revokeObjectURL(url);
       toast.success(`Downloaded ${safeName}`);
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to download CSV');
+      toast.error(err?.message || `Failed to download ${format.toUpperCase()}`);
     } finally {
       setDownloadingExportId(null);
     }
@@ -437,19 +438,26 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
                               </div>
 
                               {isReady && (
-                                <button
-                                  type="button"
-                                  disabled={downloadingExportId === item.id}
-                                  onClick={() => handleQuickDownload(item)}
-                                  className="px-2.5 py-1 rounded-lg bg-[#D97706] text-white text-[11px] font-semibold hover:bg-amber-700 shrink-0 cursor-pointer shadow-2xs disabled:opacity-50 inline-flex items-center gap-1"
-                                >
-                                  {downloadingExportId === item.id ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Download className="w-3 h-3" />
-                                  )}
-                                  <span>Download</span>
-                                </button>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={downloadingExportId === `${item.id}:xlsx`}
+                                    onClick={() => handleQuickDownload(item, 'xlsx')}
+                                    className="px-2 py-1 rounded-lg bg-[#D97706] text-white text-[10px] font-bold hover:bg-amber-700 cursor-pointer shadow-2xs disabled:opacity-50"
+                                    title="Download formatted Excel (.xlsx)"
+                                  >
+                                    {downloadingExportId === `${item.id}:xlsx` ? '…' : 'XLSX'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={downloadingExportId === `${item.id}:csv`}
+                                    onClick={() => handleQuickDownload(item, 'csv')}
+                                    className="px-2 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-semibold hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                                    title="Download raw CSV"
+                                  >
+                                    {downloadingExportId === `${item.id}:csv` ? '…' : 'CSV'}
+                                  </button>
+                                </div>
                               )}
                               {isProcessing && (
                                 <RefreshCw className="w-3.5 h-3.5 text-amber-600 animate-spin shrink-0" />

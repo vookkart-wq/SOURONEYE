@@ -45,7 +45,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   const [exportsList, setExportsList] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [confirmDeleteItem, setConfirmDeleteItem] = useState<any | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -83,11 +83,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
     [exportsList]
   );
 
-  const handleDownload = async (ex: any) => {
+  const handleDownload = async (ex: any, format: 'xlsx' | 'csv') => {
     if (ex.status !== 'completed') return;
-    setDownloadingId(ex.id);
+    const key = `${ex.id}:${format}`;
+    setDownloadingKey(key);
     try {
-      const res = await apiFetch(`/api/exports/${ex.id}/download`);
+      const res = await apiFetch(`/api/exports/${ex.id}/download?format=${format}`);
       if (!res.ok) {
         const text = await res.text().catch(() => '');
         let msg = `Download failed (${res.status})`;
@@ -103,7 +104,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const safeFilename = String(ex.name || 'export').replace(/[^a-zA-Z0-9._-]+/g, '_') + '.csv';
+      const safeFilename =
+        String(ex.name || 'export').replace(/[^a-zA-Z0-9._-]+/g, '_') + `.${format}`;
       a.download = safeFilename;
       document.body.appendChild(a);
       a.click();
@@ -111,9 +113,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
       URL.revokeObjectURL(url);
       toast.success(`Downloaded ${safeFilename}`);
     } catch (err: any) {
-      toast.error(err?.message || 'Unable to download CSV');
+      toast.error(err?.message || `Unable to download ${format.toUpperCase()}`);
     } finally {
-      setDownloadingId(null);
+      setDownloadingKey(null);
     }
   };
 
@@ -143,7 +145,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
             <div>
               <h2 className="text-sm font-bold text-slate-900">Downloads &amp; Background Exports</h2>
               <p className="text-xs text-slate-500">
-                5-stage contact-enriched CSV dossiers generated on the server
+                Contact-enriched exports ready as styled Excel (.xlsx) or raw CSV
               </p>
             </div>
           </div>
@@ -232,7 +234,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                   const isReady = ex.status === 'completed';
                   const isFailed = !isProcessing && !isReady;
                   const safeFilename =
-                    String(ex.name || 'export').replace(/[^a-zA-Z0-9._-]+/g, '_') + '.csv';
+                    String(ex.name || 'export').replace(/[^a-zA-Z0-9._-]+/g, '_');
                   const jobsCount =
                     ex.metadata?.jobs_count ?? ex.metadata?.jobCount ?? ex.row_count ?? 0;
                   const contactsCount =
@@ -318,26 +320,48 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-2">
+                        <div className="inline-flex items-center justify-end gap-1.5">
                           {isReady && (
-                            <button
-                              type="button"
-                              onClick={() => handleDownload(ex)}
-                              disabled={downloadingId === ex.id}
-                              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
-                            >
-                              {downloadingId === ex.id ? (
-                                <>
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  <span>Downloading…</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Download className="w-3.5 h-3.5" />
-                                  <span>Download CSV</span>
-                                </>
-                              )}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleDownload(ex, 'xlsx')}
+                                disabled={downloadingKey === `${ex.id}:xlsx`}
+                                className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-[#D97706] hover:bg-amber-700 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                                title="Download formatted Excel workbook"
+                              >
+                                {downloadingKey === `${ex.id}:xlsx` ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>XLSX…</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                                    <span>XLSX</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDownload(ex, 'csv')}
+                                disabled={downloadingKey === `${ex.id}:csv`}
+                                className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200/90 transition-all cursor-pointer disabled:opacity-50"
+                                title="Download plain CSV for outreach tools"
+                              >
+                                {downloadingKey === `${ex.id}:csv` ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>CSV…</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>CSV</span>
+                                  </>
+                                )}
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"
