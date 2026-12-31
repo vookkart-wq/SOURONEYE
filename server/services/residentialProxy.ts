@@ -45,6 +45,8 @@ export function isAllowedProxyHost(hostname: string): boolean {
   return (
     h === 'linkedin.com' ||
     h.endsWith('.linkedin.com') ||
+    h === 'linkedin.cn' ||
+    h.endsWith('.linkedin.cn') ||
     h === 'api.ipify.org' ||
     h === 'www.bing.com' ||
     h === 'bing.com'

@@ -2,6 +2,7 @@ import express from 'express';
 import { z } from 'zod';
 import { getServerEnv, type ServerEnv } from './env.ts';
 import { getServiceSupabase } from './db.ts';
+import { createPgClient } from './pgClient.ts';
 import {
   handleSessionCheck,
   handleSessionLogin,
@@ -217,15 +218,30 @@ app.post('/api/admin/metrics/recount', requireSuperAdmin, async (req: AuthedRequ
     return;
   }
   try {
-    const supabase = getServiceSupabase();
-    const { data, error } = await supabase.rpc('refresh_metrics_summary', {
-      p_client_id: clientId || null
-    });
-    if (error) {
-      res.status(500).json({ error: error.message });
-      return;
+    let payload: Record<string, any> = {};
+    if (getServerEnv().DATABASE_URL) {
+      const pgClient = createPgClient();
+      try {
+        await pgClient.connect();
+        const r = await pgClient.query('SELECT public.refresh_metrics_summary($1::uuid) AS data', [
+          clientId || null
+        ]);
+        payload = r.rows[0]?.data || {};
+      } finally {
+        await pgClient.end().catch(() => {});
+      }
+    } else {
+      const supabase = getServiceSupabase();
+      const { data, error } = await supabase.rpc('refresh_metrics_summary', {
+        p_client_id: clientId || null
+      });
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      payload = data || {};
     }
-    res.json({ success: true, ...(data || {}) });
+    res.json({ success: true, ...payload });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Metrics recount failed' });
   }

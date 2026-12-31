@@ -33,6 +33,7 @@ let _directQueueDidWork = false;
 let _stage2JobsAvailable: boolean | null = null;
 let _stage2RostersAvailable: boolean | null = null;
 let _importsAvailable: boolean | null = null;
+let directClaimInFlight = false;
 
 const activeTimers = new Set<NodeJS.Timeout>();
 
@@ -330,11 +331,12 @@ async function runDirectEnrichLoop(): Promise<void> {
     return;
   }
   const freeSlots = WORKER_CONCURRENCY - activeDirect;
-  if (freeSlots <= 0) {
+  if (freeSlots <= 0 || directClaimInFlight) {
     schedule(runDirectEnrichLoop, ACTIVE_REFILL_MS);
     return;
   }
 
+  directClaimInFlight = true;
   let delay = IDLE_POLL_MS;
   try {
     const supabase = getServiceSupabase();
@@ -351,7 +353,18 @@ async function runDirectEnrichLoop(): Promise<void> {
       }
     } else {
       _directQueueAvailable = true;
-      const rows = (claimed || []) as Array<{ id: string; attempts: number; name: string }>;
+      const allClaimed = (claimed || []) as Array<{ id: string; attempts: number; name: string }>;
+      // Hard-cap strictly to freeSlots; immediately release any overflow back to pending_enrichment
+      const currentFree = Math.max(0, WORKER_CONCURRENCY - activeDirect);
+      const rows = allClaimed.slice(0, currentFree);
+      const overflow = allClaimed.slice(currentFree);
+      if (overflow.length > 0) {
+        const overflowIds = overflow.map((r) => r.id);
+        await supabase
+          .from('master_companies')
+          .update({ status: 'pending_enrichment', locked_by: null, locked_at: null })
+          .in('id', overflowIds);
+      }
       if (rows.length > 0) {
         // Refill fast when work is flowing
         _directQueueDidWork = true;
@@ -390,6 +403,8 @@ async function runDirectEnrichLoop(): Promise<void> {
     }
   } catch (err: any) {
     console.warn('[Worker] directEnrich loop error:', err?.message);
+  } finally {
+    directClaimInFlight = false;
   }
   schedule(runDirectEnrichLoop, delay);
 }

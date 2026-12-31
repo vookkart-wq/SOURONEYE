@@ -414,6 +414,33 @@ export async function scanCompanyRosterServer(
     if (personId) existingLoIds.add(personId);
     if (normName) existingNames.add(normName);
 
+    // Store compact raw_data for un-enriched roster rows (~3.5x smaller JSON) while keeping
+    // full verbatim raw_data on deep profile unlocks (enrichSinglePersonLeadOcean).
+    const compactRaw = {
+      meta: personId ? { source_ids: { person_id: personId } } : undefined,
+      profile_data: {
+        ...(prof.profile_headline ? { profile_headline: prof.profile_headline } : {}),
+        ...(prof.profile_is_decision_maker ? { profile_is_decision_maker: true } : {})
+      },
+      contact_data: {
+        has_email: Boolean(contact.has_email),
+        has_phone: Boolean(contact.has_phone),
+        contact_current_experiences: primaryExp
+          ? [
+              {
+                current: Boolean(primaryExp.current),
+                ...(primaryExp.job_title ? { job_title: primaryExp.job_title } : {}),
+                ...(primaryExp.company_name ? { company_name: primaryExp.company_name } : {}),
+                ...(primaryExp.company_domain ? { company_domain: primaryExp.company_domain } : {}),
+                ...(primaryExp.company_industry ? { company_industry: primaryExp.company_industry } : {}),
+                ...(jobLevel ? { job_seniority: { job_level: jobLevel } } : {}),
+                ...(rawJobFunc ? { job_functions: [{ level1: { name: rawJobFunc } }] } : {})
+              }
+            ]
+          : []
+      }
+    };
+
     rowsToInsert.push(
       pgSafe({
         company_id: comp.id,
@@ -431,7 +458,7 @@ export async function scanCompanyRosterServer(
         linkedin_url: prof.profile_url || null,
         location: loc,
         has_mobile: Boolean(contact.has_phone),
-        raw_data: raw
+        raw_data: compactRaw
       })
     );
   }

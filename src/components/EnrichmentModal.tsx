@@ -87,6 +87,23 @@ export const EnrichmentModal: React.FC<EnrichmentModalProps> = ({
     return () => clearInterval(id);
   }, [isOpen, initialMode, load]);
 
+  // Auto-refresh snapshot totals every 15s while modal is open and batch is actively running
+  useEffect(() => {
+    if (!isOpen) return;
+    if (enrichingCompanies <= 0 && pendingCompanies <= 0) return;
+    const id = setInterval(() => {
+      recountMetricsSummary(selectedClientId)
+        .then(() => load())
+        .catch(() => {});
+    }, 15_000);
+    return () => clearInterval(id);
+  }, [isOpen, enrichingCompanies, pendingCompanies, selectedClientId, load]);
+
+  const totalCompanies =
+    activeCompanies + pendingCompanies + enrichingCompanies + failedCompanies + blacklistedCompanies;
+  const doneCompanies = activeCompanies + failedCompanies + blacklistedCompanies;
+  const progressPct = totalCompanies > 0 ? Math.min(100, Math.round((doneCompanies / totalCompanies) * 100)) : 0;
+
   const displayedRows = useMemo(() => {
     const combined = [...enrichingRows, ...recentRows];
     if (mode === 'failed') return recentRows.filter((r) => r.status === 'failed');
@@ -183,38 +200,55 @@ export const EnrichmentModal: React.FC<EnrichmentModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs">
-          {/* Snapshot freshness strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900">
-            <span>
-              <strong>Running live now:</strong> {enrichingCompanies} companies actively enriching.{' '}
-              <span className="text-amber-700">
-                Summary totals {countsRefreshedAt ? `updated ${formatRelativeTime(countsRefreshedAt)}` : 'cached (24h)'}.
+          {/* Live progress & freshness strip */}
+          <div className="px-3 py-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>
+                  {enrichingCompanies > 0
+                    ? `Enriching ${enrichingCompanies} live right now`
+                    : pendingCompanies > 0
+                    ? 'Waiting for worker pickup'
+                    : 'All companies processed'}
+                </strong>{' '}
+                <span className="text-amber-700">
+                  {totalCompanies > 0 ? `• ${doneCompanies.toLocaleString()} / ${totalCompanies.toLocaleString()} done (${progressPct}%)` : ''}
+                  {countsRefreshedAt ? ` • updated ${formatRelativeTime(countsRefreshedAt)}` : ''}
+                </span>
               </span>
-            </span>
-            <button
-              type="button"
-              disabled={recounting}
-              onClick={handleRecount}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 font-semibold hover:bg-amber-50 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3 h-3 ${recounting ? 'animate-spin' : ''}`} />
-              <span>{recounting ? 'Recounting…' : 'Recount'}</span>
-            </button>
+              <button
+                type="button"
+                disabled={recounting}
+                onClick={handleRecount}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 font-semibold hover:bg-amber-50 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${recounting ? 'animate-spin' : ''}`} />
+                <span>{recounting ? 'Recounting…' : 'Recount'}</span>
+              </button>
+            </div>
+            {totalCompanies > 0 && (
+              <div className="w-full h-2 rounded-full bg-amber-200/60 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#D97706] to-emerald-500 transition-all duration-500"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            )}
           </div>
 
-          {/* Live / Snapshot Counters */}
+          {/* Live Counters */}
           <div className="grid grid-cols-4 gap-2">
             <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-2.5 text-center">
               <div className="text-base font-bold font-mono text-blue-700">{enrichingCompanies}</div>
-              <div className="text-[10px] text-blue-700 font-semibold">Running (Live)</div>
+              <div className="text-[10px] text-blue-700 font-semibold">Running Now</div>
             </div>
             <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl p-2.5 text-center">
               <div className="text-base font-bold font-mono text-[#D97706]">{pendingCompanies.toLocaleString()}</div>
-              <div className="text-[10px] text-[#D97706] font-semibold">Pending (Snap)</div>
+              <div className="text-[10px] text-[#D97706] font-semibold">Pending</div>
             </div>
             <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-2.5 text-center">
               <div className="text-base font-bold font-mono text-emerald-700">{activeCompanies.toLocaleString()}</div>
-              <div className="text-[10px] text-emerald-700 font-semibold">Active (Snap)</div>
+              <div className="text-[10px] text-emerald-700 font-semibold">Active</div>
             </div>
             <div className="bg-red-50/60 border border-red-200 rounded-xl p-2.5 text-center">
               <div className="text-base font-bold font-mono text-red-700">
@@ -223,7 +257,7 @@ export const EnrichmentModal: React.FC<EnrichmentModalProps> = ({
                   <span className="text-[10px] text-slate-500 font-normal ml-1">/{blacklistedCompanies} 404</span>
                 ) : null}
               </div>
-              <div className="text-[10px] text-red-700 font-semibold">Failed (Snap)</div>
+              <div className="text-[10px] text-red-700 font-semibold">Failed</div>
             </div>
           </div>
 
