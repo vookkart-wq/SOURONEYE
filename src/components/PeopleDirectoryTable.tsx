@@ -455,7 +455,7 @@ export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
                           disabled={enrichingId === p.id}
                           onClick={() => handleEnrichPerson(p)}
                           className="px-2.5 py-1.5 rounded-lg border border-amber-200/80 bg-white hover:bg-amber-50 text-amber-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                          title="Unlock full profile & contact via LeadOcean"
+                          title="Unlock full profile & contact"
                         >
                           {enrichingId === p.id ? (
                             <Loader2 className="w-3 h-3 animate-spin" />

@@ -706,7 +706,7 @@ export async function unlockPersonMobileLeadOcean(
     (Array.isArray(json.data?.phones) && json.data.phones.length > 0 ? json.data.phones[0].phone : null);
 
   if (!phone) {
-    return { success: false, error: 'No direct phone number found in LeadOcean' };
+    return { success: false, error: 'No direct phone number found' };
   }
 
   await supabase.from('people').update({ phone, has_mobile: true }).eq('id', personDbId);

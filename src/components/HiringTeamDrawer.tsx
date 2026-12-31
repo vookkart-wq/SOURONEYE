@@ -324,7 +324,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
       const masked = await applyClientMasking(updated);
       setRoster(masked);
       toast.success(
-        `Roster refreshed: ${masked.length} contacts loaded (LeadOcean total: ${res.totalFound})`
+        `Roster refreshed: ${masked.length} contacts loaded (total found: ${res.totalFound})`
       );
     } catch (err: any) {
       toast.error(err?.message || 'Roster rescan failed');
@@ -524,7 +524,7 @@ export const HiringTeamDrawer: React.FC<HiringTeamDrawerProps> = ({
                 <div className="space-y-1 max-w-sm mx-auto">
                   <h3 className="font-semibold text-slate-900 text-sm">No Contacts on File</h3>
                   <p className="text-xs text-slate-500">
-                    Click refresh to extract leadership &amp; employee contacts from LeadOcean.
+                    Click refresh to extract leadership &amp; employee contacts.
                   </p>
                 </div>
                 <button

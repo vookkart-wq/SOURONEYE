@@ -153,7 +153,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
             setCurr(patched);
             onPersonUpdated(patched);
             if (r.verifiedEmail) {
-              toast.success(`Verified email via Reoon: ${r.verifiedEmail}`, { id: `email-${latest.id}` });
+              toast.success(`Verified email unlocked: ${r.verifiedEmail}`, { id: `email-${latest.id}` });
             }
           }
         } catch {
@@ -254,12 +254,12 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
           };
           setCurr(updated);
           onPersonUpdated(updated);
-          if (v.verifiedEmail) toast.success(`Verified via Reoon: ${v.verifiedEmail}`);
+          if (v.verifiedEmail) toast.success(`Verified email unlocked: ${v.verifiedEmail}`);
           else toast.info(`Dossier updated (email status: ${v.emailStatus})`);
         }
       }
     } catch (err: any) {
-      toast.error(err?.message || 'LeadOcean enrichment failed');
+      toast.error(err?.message || 'Profile enrichment failed');
     } finally {
       setEnriching(false);
       setVerifyingReoon(false);
@@ -276,7 +276,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
         onPersonUpdated(merged);
         toast.success(`Direct phone unlocked: ${res.phone}`);
       } else {
-        toast.info(res.error || 'No direct phone number found in LeadOcean');
+        toast.info(res.error || 'No direct phone number found');
       }
     } catch (err: any) {
       toast.error(err?.message || 'Failed to unlock phone');
@@ -405,7 +405,7 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
               disabled={enriching}
               onClick={handleDeepEnrich}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
-              title="Refresh full LeadOcean dossier"
+              title="Refresh full dossier"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${enriching ? 'animate-spin' : ''}`} />
               <span>{enriching ? 'Unlocking...' : 'Refresh Dossier'}</span>
@@ -459,12 +459,12 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
               <Loader2 className="w-4 h-4 text-amber-700 animate-spin shrink-0" />
               <div>
                 <div className="font-bold text-amber-950">
-                  {enriching ? 'Retrieving full profile dossier…' : 'Running 15-pattern Reoon email backup…'}
+                  {enriching ? 'Retrieving full profile dossier…' : 'Verifying corporate email…'}
                 </div>
                 <div className="text-[11px] text-amber-800">
                   {enriching
-                    ? 'Unlocking full career history, skills, verified email, and direct phone via LeadOcean.'
-                    : 'Testing corporate email permutations via Reoon verification.'}
+                    ? 'Unlocking full career history, skills, verified email, and direct phone.'
+                    : 'Checking corporate email addresses for this domain.'}
                 </div>
               </div>
             </div>
@@ -558,9 +558,9 @@ export const PersonDossierDrawer: React.FC<PersonDossierDrawerProps> = ({
                     ) : (
                       <div className="text-slate-500">
                         {enriching
-                          ? 'Checking LeadOcean…'
+                          ? 'Checking directory…'
                           : verifyingReoon
-                          ? 'Checking Reoon…'
+                          ? 'Verifying email…'
                           : 'No work email found'}
                       </div>
                     )}

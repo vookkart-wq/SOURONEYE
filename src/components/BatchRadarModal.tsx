@@ -99,7 +99,7 @@ export const BatchRadarModal: React.FC<BatchRadarModalProps> = ({
             <div>
               <h2 className="text-sm font-bold text-slate-900">Daily Radar Sweep Control</h2>
               <p className="text-[11px] text-slate-500">
-                50-ID concurrent LinkedIn surveillance + Stage 2 AI classification &amp; LeadOcean roster
+                50-ID concurrent LinkedIn surveillance + Stage 2 AI classification &amp; contact roster
               </p>
             </div>
           </div>
