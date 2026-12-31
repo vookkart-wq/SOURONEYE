@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Briefcase,
   Calendar,
@@ -13,9 +13,7 @@ import {
   FolderOpen,
   Loader2,
   MapPin,
-  RefreshCw,
   Search,
-  Users,
   X,
   Zap
 } from 'lucide-react';
@@ -29,11 +27,8 @@ import type {
 } from '@shared/types';
 import {
   fetchAllMatchingJobIds,
-  fetchExportsList,
   queueJobsExport
 } from '@/services/dataService';
-import { apiFetch } from '@/services/apiClient';
-import { supabase } from '@/lib/supabase';
 import { formatRelativeTime } from '@shared/dateUtils';
 import { CompanyLogo } from './CompanyLogo';
 import { JobFilterSidebar } from './JobFilterSidebar';
@@ -58,15 +53,11 @@ interface RadarJobTableProps {
   onFiltersChange: (next: JobFilterState) => void;
   onResetFilters: () => void;
   selectedClientId: string | null;
-  isSuperAdmin: boolean;
   onOpenJobDetails: (job: MasterJob) => void;
   onOpenHiringTeam?: (job: MasterJob) => void;
-  onFindPeopleDomains: (domains: string[]) => void;
   onExportQueued: () => void;
   selectedIds?: Set<string>;
   onSelectionChange?: (ids: Set<string>) => void;
-  onOpenExports?: () => void;
-  exportsCount?: number;
 }
 
 const BUCKETS: Array<{ id: RadarBucket; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -96,14 +87,10 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
   onFiltersChange,
   onResetFilters,
   selectedClientId,
-  isSuperAdmin,
   onOpenJobDetails,
-  onFindPeopleDomains,
   onExportQueued,
   selectedIds: controlledSelectedIds,
-  onSelectionChange,
-  onOpenExports,
-  exportsCount
+  onSelectionChange
 }) => {
   const [localSelectedIds, setLocalSelectedIds] = useState<Set<string>>(new Set());
   const selectedIds = controlledSelectedIds ?? localSelectedIds;
@@ -120,29 +107,8 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
   );
 
   const [selectingAllMatching, setSelectingAllMatching] = useState(false);
-  const [resolvingDomains, setResolvingDomains] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [isMobileFilterOpen, setIsMobileFilterOpen] = useState(false);
-  const [exportsList, setExportsList] = useState<any[]>([]);
-  const [exportsOpen, setExportsOpen] = useState(false);
-  const [downloadingExportId, setDownloadingExportId] = useState<string | null>(null);
-
-  const loadExports = useCallback(() => {
-    fetchExportsList(selectedClientId)
-      .then((res) => setExportsList(res.exports || []))
-      .catch(() => {});
-  }, [selectedClientId]);
-
-  useEffect(() => {
-    loadExports();
-  }, [loadExports]);
-
-  useEffect(() => {
-    const hasProcessing = exportsList.some((e) => e.status === 'processing');
-    if (!exportsOpen && !hasProcessing) return;
-    const id = setInterval(loadExports, 5000);
-    return () => clearInterval(id);
-  }, [exportsOpen, exportsList, loadExports]);
 
   const toggleRow = (id: string) => {
     updateSelectedIds((prev) => {
@@ -182,50 +148,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
     }
   };
 
-  const handleFindPeople = async () => {
-    const domainSet = new Set<string>();
-    const visibleById = new Map<string, MasterJob>(jobs.map((j) => [j.id, j]));
-    const missingIds: string[] = [];
-
-    for (const id of selectedIds) {
-      const hit = visibleById.get(id);
-      if (hit) {
-        if (hit.company_domain) domainSet.add(hit.company_domain);
-      } else {
-        missingIds.push(id);
-      }
-    }
-
-    if (missingIds.length > 0) {
-      setResolvingDomains(true);
-      try {
-        const CHUNK = 200;
-        for (let i = 0; i < missingIds.length; i += CHUNK) {
-          const slice = missingIds.slice(i, i + CHUNK);
-          const { data } = await supabase
-            .from('master_jobs')
-            .select('id, master_companies(domain)')
-            .in('id', slice);
-          for (const row of data || []) {
-            const dom = (row as any).master_companies?.domain;
-            if (dom) domainSet.add(String(dom));
-          }
-        }
-      } catch {
-        // Fallback to any domains collected from visible rows
-      } finally {
-        setResolvingDomains(false);
-      }
-    }
-
-    const domains = Array.from(domainSet);
-    if (domains.length === 0) {
-      toast.error('Selected jobs do not have company domains mapped yet.');
-      return;
-    }
-    onFindPeopleDomains(domains);
-  };
-
   const handleExportCsv = async () => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
@@ -236,9 +158,8 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
         `SouronEye Jobs (${bucket}) ${new Date().toISOString().slice(0, 10)}`,
         selectedClientId
       );
-      toast.success('CSV export queued! Check Exports or Downloads tab.');
+      toast.success('Export queued! Check Downloads in the left sidebar.');
       updateSelectedIds(new Set());
-      loadExports();
       onExportQueued();
     } catch (err: any) {
       toast.error(err?.message || 'Export failed');
@@ -247,35 +168,7 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
     }
   };
 
-  const handleQuickDownload = async (item: any, format: 'xlsx' | 'csv') => {
-    setDownloadingExportId(`${item.id}:${format}`);
-    try {
-      const res = await apiFetch(`/api/exports/${item.id}/download?format=${format}`);
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(errText || `Download failed (${res.status})`);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const safeName =
-        String(item.name || 'export').replace(/[^a-zA-Z0-9._-]+/g, '_') + `.${format}`;
-      a.download = safeName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      toast.success(`Downloaded ${safeName}`);
-    } catch (err: any) {
-      toast.error(err?.message || `Failed to download ${format.toUpperCase()}`);
-    } finally {
-      setDownloadingExportId(null);
-    }
-  };
-
   const allPageSelected = jobs.length > 0 && jobs.every((j) => selectedIds.has(j.id));
-  const effectiveExportsCount = exportsList.length > 0 ? exportsList.length : exportsCount ?? 0;
 
   const activeFilterDot =
     filters.workplaceTypes.length +
@@ -361,116 +254,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
                 </button>
               )}
             </div>
-
-            {/* Inline Exports (N) Popover */}
-            {(effectiveExportsCount > 0 || exportsList.length > 0) && (
-              <div className="relative shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !exportsOpen;
-                    setExportsOpen(next);
-                    if (next) loadExports();
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white border border-amber-200/80 text-slate-700 hover:bg-slate-50 cursor-pointer shadow-2xs"
-                  title="View recent exports and downloads"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#D97706]" />
-                  <span>Exports ({effectiveExportsCount})</span>
-                  {exportsList.some((e) => e.status === 'processing') && (
-                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
-                  )}
-                </button>
-
-                {exportsOpen && (
-                  <div className="absolute right-0 mt-2 w-80 bg-white border border-amber-200/80 rounded-2xl shadow-xl z-50 p-3 space-y-2 text-xs">
-                    <div className="flex items-center justify-between border-b border-amber-100 pb-2">
-                      <span className="font-bold text-slate-900">Recent Exports</span>
-                      <div className="flex items-center gap-1.5">
-                        {onOpenExports && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setExportsOpen(false);
-                              onOpenExports();
-                            }}
-                            className="text-[11px] font-semibold text-[#D97706] hover:underline cursor-pointer"
-                          >
-                            View all
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setExportsOpen(false)}
-                          className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="max-h-60 overflow-y-auto space-y-2">
-                      {exportsList.length === 0 ? (
-                        <div className="py-4 text-center text-slate-400">No recent exports found.</div>
-                      ) : (
-                        exportsList.slice(0, 10).map((item) => {
-                          const jobsCount =
-                            item.metadata?.jobs_count ?? item.metadata?.jobCount ?? item.row_count ?? 0;
-                          const isReady = item.status === 'completed';
-                          const isProcessing = item.status === 'processing';
-                          return (
-                            <div
-                              key={item.id}
-                              className="p-2.5 rounded-xl bg-slate-50 border border-amber-100 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="font-semibold text-slate-800 truncate text-[11px]">
-                                  {item.name}
-                                </div>
-                                <div className="text-[10px] text-slate-500">
-                                  {jobsCount} jobs •{' '}
-                                  {isReady
-                                    ? 'Ready'
-                                    : isProcessing
-                                    ? 'Enriching in background...'
-                                    : 'Failed'}
-                                </div>
-                              </div>
-
-                              {isReady && (
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    disabled={downloadingExportId === `${item.id}:xlsx`}
-                                    onClick={() => handleQuickDownload(item, 'xlsx')}
-                                    className="px-2 py-1 rounded-lg bg-[#D97706] text-white text-[10px] font-bold hover:bg-amber-700 cursor-pointer shadow-2xs disabled:opacity-50"
-                                    title="Download formatted Excel (.xlsx)"
-                                  >
-                                    {downloadingExportId === `${item.id}:xlsx` ? '…' : 'XLSX'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={downloadingExportId === `${item.id}:csv`}
-                                    onClick={() => handleQuickDownload(item, 'csv')}
-                                    className="px-2 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-semibold hover:bg-amber-100 cursor-pointer disabled:opacity-50"
-                                    title="Download raw CSV"
-                                  >
-                                    {downloadingExportId === `${item.id}:csv` ? '…' : 'CSV'}
-                                  </button>
-                                </div>
-                              )}
-                              {isProcessing && (
-                                <RefreshCw className="w-3.5 h-3.5 text-amber-600 animate-spin shrink-0" />
-                              )}
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </div>
 
@@ -503,21 +286,6 @@ export const RadarJobTable: React.FC<RadarJobTableProps> = ({
               </button>
             </div>
             <div className="flex items-center gap-2">
-              {isSuperAdmin && (
-                <button
-                  type="button"
-                  onClick={handleFindPeople}
-                  disabled={resolvingDomains}
-                  className="px-3 py-1.5 rounded-lg btn-amber-soft text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {resolvingDomains ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Users className="w-3.5 h-3.5" />
-                  )}
-                  <span>{resolvingDomains ? 'Mapping Domains…' : 'Find People'}</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={handleExportCsv}

@@ -26,7 +26,7 @@ import { CompanyLogo } from './CompanyLogo';
 
 interface PeopleDirectoryTableProps {
   selectedClientId: string | null;
-  initialDomains: string[];
+  initialDomains?: string[];
   onOpenDossier: (person: Person) => void;
   viewMode?: 'admin' | 'client';
   refreshTrigger?: number;
@@ -65,7 +65,7 @@ function formatDepartment(dept?: string | null): string {
 
 export const PeopleDirectoryTable: React.FC<PeopleDirectoryTableProps> = ({
   selectedClientId,
-  initialDomains,
+  initialDomains = [],
   onOpenDossier,
   viewMode = 'admin',
   refreshTrigger = 0

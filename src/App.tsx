@@ -226,7 +226,6 @@ export default function App() {
     all: 0
   });
 
-  const [peopleBridgeDomains, setPeopleBridgeDomains] = useState<string[]>([]);
   const [pendingExportsCount, setPendingExportsCount] = useState(0);
   const [pendingQueueCount, setPendingQueueCount] = useState(0);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
@@ -694,22 +693,12 @@ export default function App() {
                 setJobPage(1);
               }}
               selectedClientId={selectedClientId}
-              isSuperAdmin={isSuperAdmin && effectiveViewMode === 'admin'}
               selectedIds={selectedJobIds}
               onSelectionChange={setSelectedJobIds}
               onOpenJobDetails={(j) => setDrawerJob(j)}
               onOpenHiringTeam={(j) => {
                 setHiringTeamInitialTab('hiring_team');
                 setHiringTeamJob(j);
-              }}
-              onOpenExports={() => setActiveTab('downloads')}
-              exportsCount={pendingExportsCount}
-              onFindPeopleDomains={(domains) => {
-                setPeopleBridgeDomains(domains);
-                if (isSuperAdmin && effectiveViewMode !== 'admin') {
-                  setViewMode('admin');
-                }
-                setActiveTab('people');
               }}
               onExportQueued={loadMetricsAndCounts}
             />
@@ -755,7 +744,6 @@ export default function App() {
             {activeTab === 'people' && isSuperAdmin && effectiveViewMode === 'admin' && (
               <PeopleDirectoryTable
                 selectedClientId={selectedClientId}
-                initialDomains={peopleBridgeDomains}
                 viewMode={effectiveViewMode}
                 refreshTrigger={refreshTrigger}
                 onOpenDossier={(person) => setDossierState({ person })}
