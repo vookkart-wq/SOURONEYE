@@ -178,6 +178,7 @@ export function computeLookbackWindowSec(lastRunAt?: string | null, intervalHour
 
 function isAuthwallOrChallengeHtml(html: string): boolean {
   if (!html) return false;
+  if (html.includes('base-search-card')) return false;
   return (
     /authwall|uas\/login|checkpoint\/challenge|captcha-internal|verify you are a human|session_redirect/i.test(html)
   );

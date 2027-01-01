@@ -26,7 +26,17 @@ async function fetchWithProxyRetry(
       if (res.status === 404) return res;
       if (res.status >= 200 && res.status < 400) {
         const body = res.body || '';
-        const isChallenge = /authwall|uas\/login|checkpoint\/challenge|captcha-internal|verify you are a human|session_redirect/i.test(body);
+        // Valid LinkedIn pages often embed "uas/login" or "authwall" inside "Sign in to apply" links;
+        // never discard a 200 page that already contains real job, search-card, or company markup.
+        const hasRealContent =
+          /show-more-less-html__markup|description__text|base-search-card|top-card-layout__title|org-top-card|no longer accepting applications/i.test(
+            body
+          );
+        const isChallenge =
+          !hasRealContent &&
+          /authwall|uas\/login|checkpoint\/challenge|captcha-internal|verify you are a human|session_redirect/i.test(
+            body
+          );
         const isTinyStub = options.retryEmptyStub && !body.includes('base-search-card') && isChallenge;
         if (!isChallenge && !isTinyStub) return res;
       }
