@@ -72,6 +72,52 @@ function decodeBody(buffer: Buffer, contentEncoding: string | undefined): string
 }
 
 const TRANSIENT_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504, 999]);
+const ABORT_BODY_STATUS_CODES = new Set([429, 500, 502, 503, 504, 999]);
+
+const proxyTelemetry = {
+  requests: 0,
+  totalWireBytes: 0,
+  status429: 0,
+  status200: 0,
+  otherStatus: 0,
+  aborted429Saved: 0,
+  byEndpoint: new Map<string, { count: number; bytes: number; s429: number }>()
+};
+
+function classifyProxyEndpoint(targetUrl: string): string {
+  if (targetUrl.includes('/seeMoreJobPostings/')) return 'job_list';
+  if (targetUrl.includes('/jobPosting/')) return 'job_detail';
+  if (targetUrl.includes('/jobs/view/')) return 'job_view';
+  if (targetUrl.includes('/company/')) return 'company';
+  if (targetUrl.includes('bing.com')) return 'bing';
+  return 'other';
+}
+
+function recordProxyTelemetry(targetUrl: string, status: number, wireBytes: number, aborted: boolean): void {
+  const bucket = classifyProxyEndpoint(targetUrl);
+  proxyTelemetry.requests++;
+  proxyTelemetry.totalWireBytes += wireBytes;
+  if (status === 429) proxyTelemetry.status429++;
+  else if (status >= 200 && status < 300) proxyTelemetry.status200++;
+  else proxyTelemetry.otherStatus++;
+  if (aborted) proxyTelemetry.aborted429Saved++;
+
+  const entry = proxyTelemetry.byEndpoint.get(bucket) || { count: 0, bytes: 0, s429: 0 };
+  entry.count++;
+  entry.bytes += wireBytes;
+  if (status === 429) entry.s429++;
+  proxyTelemetry.byEndpoint.set(bucket, entry);
+
+  if (proxyTelemetry.requests % 250 === 0) {
+    const mb = (proxyTelemetry.totalWireBytes / (1024 * 1024)).toFixed(2);
+    const breakdown = Array.from(proxyTelemetry.byEndpoint.entries())
+      .map(([k, v]) => `${k}:${v.count}(${(v.bytes / (1024 * 1024)).toFixed(2)}MB,429=${v.s429})`)
+      .join(' ');
+    console.log(
+      `[ProxyTelemetry] reqs=${proxyTelemetry.requests} wire=${mb}MB 200=${proxyTelemetry.status200} 429=${proxyTelemetry.status429} aborted=${proxyTelemetry.aborted429Saved} | ${breakdown}`
+    );
+  }
+}
 
 function singleRequestViaProxy(
   targetUrl: string,
@@ -108,10 +154,19 @@ function singleRequestViaProxy(
       },
       (res) => {
         const status = res.statusCode || 0;
+        // Abort immediately on 429/5xx/999 so we don't download LinkedIn's ~24 KB uncompressed error body
+        if (ABORT_BODY_STATUS_CODES.has(status)) {
+          recordProxyTelemetry(targetUrl, status, 0, true);
+          const headers = res.headers as Record<string, string | string[] | undefined>;
+          res.destroy();
+          resolve({ status, body: '', headers });
+          return;
+        }
         const chunks: Buffer[] = [];
         res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
         res.on('end', () => {
           const buffer = Buffer.concat(chunks);
+          recordProxyTelemetry(targetUrl, status, buffer.length, false);
           const enc = typeof res.headers['content-encoding'] === 'string' ? res.headers['content-encoding'] : undefined;
           resolve({
             status,

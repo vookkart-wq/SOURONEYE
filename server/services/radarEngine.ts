@@ -212,7 +212,8 @@ async function scanBatchIds(
   let hadError = false;
 
   for (let p = 0; p < maxPages; p++) {
-    const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericIds.join(',')}&geoId=92000000&f_TPR=r${lookbackSec}&sortBy=DD&start=${p * pageSize}`;
+    const tprParam = lookbackSec > 0 ? `&f_TPR=r${lookbackSec}` : '';
+    const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericIds.join(',')}&geoId=92000000${tprParam}&sortBy=DD&start=${p * pageSize}`;
     let res = { status: 0, body: '' };
     let lastErr = '';
     const MAX_ATTEMPTS = 5;
@@ -273,7 +274,7 @@ async function scanBatchAdaptive(
   let hadError = res.hadError;
 
   if (res.hitCap && numericIds.length > 1 && depth < 3) {
-    const chunkSize = depth === 0 ? 10 : depth === 1 ? 2 : 1;
+    const chunkSize = depth === 0 ? 30 : depth === 1 ? 6 : 1;
     for (let s = 0; s < numericIds.length; s += chunkSize) {
       const subIds = numericIds.slice(s, s + chunkSize);
       const subRes = await scanBatchAdaptive(subIds, lookbackSec, depth + 1);
@@ -315,13 +316,132 @@ export async function backfillUnclassifiedJobsServer(max = 20): Promise<number> 
   return classified;
 }
 
+export interface RadarCompanyInput {
+  id: string;
+  name: string;
+  linkedin_url?: string | null;
+  linkedin_company_id: string;
+}
+
+export async function runRadarBatchForCompanies(
+  batch: RadarCompanyInput[],
+  lookbackSec: number,
+  options: { clearBaselineError?: boolean } = {}
+): Promise<{ newJobsFound: number; hadError: boolean }> {
+  const supabase = getServiceSupabase();
+  const idToCompany = new Map<string, RadarCompanyInput>();
+  const slugToCompany = new Map<string, RadarCompanyInput>();
+  const nameToCompany = new Map<string, RadarCompanyInput>();
+  const normNameToCompany = new Map<string, RadarCompanyInput>();
+  for (const c of batch) {
+    if (c.linkedin_company_id) idToCompany.set(c.linkedin_company_id, c);
+    const slug = extractLinkedInVanitySlug(c.linkedin_url);
+    if (slug) slugToCompany.set(slug, c);
+    if (c.name) {
+      nameToCompany.set(c.name.toLowerCase().trim(), c);
+      const norm = normalizeCompanyNameForMatch(c.name);
+      if (norm) normNameToCompany.set(norm, c);
+    }
+  }
+
+  const numericIds = batch.map((c) => c.linkedin_company_id).filter(Boolean);
+  if (numericIds.length === 0) return { newJobsFound: 0, hadError: false };
+
+  let { jobs: collected, hadError } = await scanBatchAdaptive(numericIds, lookbackSec, 0);
+  if (hadError) {
+    await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
+    const retryRes = await scanBatchAdaptive(numericIds, lookbackSec, 0);
+    const merged = new Map<string, ParsedSearchJob>();
+    for (const j of collected) merged.set(j.jobId, j);
+    for (const j of retryRes.jobs) merged.set(j.jobId, j);
+    collected = Array.from(merged.values());
+    hadError = retryRes.hadError;
+  }
+
+  let newJobsFound = 0;
+  if (collected.length > 0) {
+    const insertRows: any[] = [];
+    for (const job of collected) {
+      let matched: RadarCompanyInput | undefined;
+      if (job.companyUrl) {
+        const m = job.companyUrl.match(/\/company\/(\d+)/i);
+        if (m && idToCompany.has(m[1])) matched = idToCompany.get(m[1]);
+        if (!matched) {
+          const slug = extractLinkedInVanitySlug(job.companyUrl);
+          if (slug && slugToCompany.has(slug)) matched = slugToCompany.get(slug);
+        }
+      }
+      if (!matched && job.companyName) {
+        matched = nameToCompany.get(job.companyName.toLowerCase().trim());
+        if (!matched) {
+          const norm = normalizeCompanyNameForMatch(job.companyName);
+          if (norm && normNameToCompany.has(norm)) matched = normNameToCompany.get(norm);
+        }
+      }
+      if (!matched && batch.length === 1) matched = batch[0];
+      if (!matched) continue;
+
+      insertRows.push({
+        company_id: matched.id,
+        linkedin_job_id: job.jobId,
+        title: job.title,
+        company_name: matched.name,
+        location: job.location || 'Remote / Global',
+        posted_date: calculateAccuratePostedDate(
+          job.postedDate,
+          job.postedDateRelative,
+          lookbackSec > 0 && lookbackSec <= 86400
+        ),
+        posted_date_relative: job.postedDateRelative || 'today',
+        job_url: job.jobUrl,
+        status: 'ACTIVE'
+      });
+    }
+
+    if (insertRows.length > 0) {
+      const existingIds = new Set<string>();
+      const { data: existingJobs } = await supabase
+        .from('master_jobs')
+        .select('linkedin_job_id')
+        .in(
+          'linkedin_job_id',
+          insertRows.map((r) => r.linkedin_job_id)
+        );
+      for (const ej of existingJobs || []) existingIds.add(ej.linkedin_job_id);
+
+      const trulyNew = insertRows.filter((r) => !existingIds.has(r.linkedin_job_id));
+      if (trulyNew.length > 0) {
+        const { data: inserted } = await supabase
+          .from('master_jobs')
+          .upsert(trulyNew, { onConflict: 'linkedin_job_id', ignoreDuplicates: true })
+          .select('id');
+        if (inserted && inserted.length > 0) {
+          newJobsFound = inserted.length;
+        }
+      }
+    }
+  }
+
+  if (!hadError && options.clearBaselineError !== undefined) {
+    const scanStamp = new Date().toISOString();
+    const ids = batch.map((c) => c.id);
+    const patch = options.clearBaselineError
+      ? { last_scanned_at: scanStamp, error_message: null }
+      : { last_scanned_at: scanStamp };
+    await supabase.from('master_companies').update(patch).in('id', ids);
+  }
+
+  return { newJobsFound, hadError };
+}
+
 /**
  * 1M-Company Ready Daily Radar Engine:
  * - Cursor-based keyset pagination (never loads 1M rows into RAM)
- * - Concurrent worker pool (default 15 parallel 50-ID batches via DataImpulse)
- * - Adaptive batch splitting (50 -> 10 -> 2 -> 1) only if a 50-ID batch hits LinkedIn's 1,000-result ceiling
+ * - Concurrent worker pool (default 10 parallel 150-ID batches via DataImpulse)
+ * - Adaptive batch splitting (150 -> 30 -> 6 -> 1) only if a batch hits LinkedIn's 1,000-result ceiling
+ * - Durable retry queue via background_jobs (radar_sweep_batch) for any batch still failing after Pass 2
  * - Stage 1 discovers & inserts new jobs only; Stage 2 workers hydrate, classify, and fetch LeadOcean asynchronously
- * - Batches last_scanned_at writes per DB page (instead of per 50-company batch)
+ * - Batches last_scanned_at writes per DB page (instead of per batch)
  * - Checkpoints progress in radar_sweep_runs
  */
 export async function executeDailyRadarScan(
@@ -351,7 +471,9 @@ export async function executeDailyRadarScan(
 
   // Keep page size <= Supabase PostgREST's 1,000-row ceiling so sweeps never stop early.
   const DB_PAGE_SIZE = 1000;
-  const BATCH_SIZE = 50;
+  // Verified empirically: LinkedIn honors company IDs at position #100, #150, and #250.
+  // 150 keeps URL length ~1,400 chars while cutting total requests & 429 exposure by 3x vs 50.
+  const BATCH_SIZE = 150;
   const CONCURRENCY = Math.min(Math.max(options.concurrency ?? 10, 1), 40);
 
   let eligibleCount = 0;
@@ -431,99 +553,33 @@ export async function executeDailyRadarScan(
           // Small random stagger spreads burst pressure across concurrent workers
           await new Promise((r) => setTimeout(r, 100 + Math.floor(Math.random() * 150)));
 
-          const idToCompany = new Map<string, (typeof batch)[number]>();
-          const slugToCompany = new Map<string, (typeof batch)[number]>();
-          const nameToCompany = new Map<string, (typeof batch)[number]>();
-          const normNameToCompany = new Map<string, (typeof batch)[number]>();
-          for (const c of batch) {
-            if (c.linkedin_company_id) idToCompany.set(c.linkedin_company_id, c);
-            const slug = extractLinkedInVanitySlug((c as any).linkedin_url);
-            if (slug) slugToCompany.set(slug, c);
-            if (c.name) {
-              nameToCompany.set(c.name.toLowerCase().trim(), c);
-              const norm = normalizeCompanyNameForMatch(c.name);
-              if (norm) normNameToCompany.set(norm, c);
-            }
-          }
-
           try {
-            const numericIds = batch.map((c) => c.linkedin_company_id as string);
-            let { jobs: collected, hadError } = await scanBatchAdaptive(numericIds, lookbackSec, 0);
-            if (hadError) {
-              // Automatic single retry after jittered cooldown before counting as an error
-              await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
-              const retryRes = await scanBatchAdaptive(numericIds, lookbackSec, 0);
-              const merged = new Map<string, ParsedSearchJob>();
-              for (const j of collected) merged.set(j.jobId, j);
-              for (const j of retryRes.jobs) merged.set(j.jobId, j);
-              collected = Array.from(merged.values());
-              hadError = retryRes.hadError;
+            const batchInput: RadarCompanyInput[] = batch.map((c) => ({
+              id: c.id,
+              name: c.name,
+              linkedin_url: (c as any).linkedin_url,
+              linkedin_company_id: c.linkedin_company_id as string
+            }));
+            const batchRes = await runRadarBatchForCompanies(batchInput, lookbackSec);
+            newJobsFound += batchRes.newJobsFound;
+            if (batchRes.hadError) {
+              errorsCount++;
+              // Enqueue durable retry (~20m later) so failed batches don't wait 4 hours
+              await supabase.from('background_jobs').insert({
+                job_type: 'radar_sweep_batch',
+                status: 'queued',
+                priority: 5,
+                max_attempts: 3,
+                run_after: new Date(Date.now() + 20 * 60_000).toISOString(),
+                payload: {
+                  companies: batchInput,
+                  lookbackSec,
+                  source: 'radar_retry'
+                }
+              });
+            } else {
+              for (const c of batch) scannedIdsInPage.push(c.id);
             }
-            if (hadError) errorsCount++;
-
-            if (collected.length > 0) {
-              const insertRows: any[] = [];
-              for (const job of collected) {
-                let matched: (typeof batch)[number] | undefined;
-                if (job.companyUrl) {
-                  const m = job.companyUrl.match(/\/company\/(\d+)/i);
-                  if (m && idToCompany.has(m[1])) matched = idToCompany.get(m[1]);
-                  if (!matched) {
-                    const slug = extractLinkedInVanitySlug(job.companyUrl);
-                    if (slug && slugToCompany.has(slug)) matched = slugToCompany.get(slug);
-                  }
-                }
-                if (!matched && job.companyName) {
-                  matched = nameToCompany.get(job.companyName.toLowerCase().trim());
-                  if (!matched) {
-                    const norm = normalizeCompanyNameForMatch(job.companyName);
-                    if (norm && normNameToCompany.has(norm)) matched = normNameToCompany.get(norm);
-                  }
-                }
-                if (!matched && batch.length === 1) matched = batch[0];
-                if (!matched) continue;
-
-                insertRows.push({
-                  company_id: matched.id,
-                  linkedin_job_id: job.jobId,
-                  title: job.title,
-                  company_name: matched.name,
-                  location: job.location || 'Remote / Global',
-                  posted_date: calculateAccuratePostedDate(job.postedDate, job.postedDateRelative, lookbackSec <= 86400),
-                  posted_date_relative: job.postedDateRelative || 'today',
-                  job_url: job.jobUrl,
-                  status: 'ACTIVE'
-                });
-              }
-
-              if (insertRows.length > 0) {
-                const existingIds = new Set<string>();
-                const { data: existingJobs } = await supabase
-                  .from('master_jobs')
-                  .select('linkedin_job_id')
-                  .in(
-                    'linkedin_job_id',
-                    insertRows.map((r) => r.linkedin_job_id)
-                  );
-                for (const ej of existingJobs || []) existingIds.add(ej.linkedin_job_id);
-
-                const trulyNew = insertRows.filter((r) => !existingIds.has(r.linkedin_job_id));
-                if (trulyNew.length > 0) {
-                  const { data: inserted } = await supabase
-                    .from('master_jobs')
-                    .upsert(trulyNew, { onConflict: 'linkedin_job_id', ignoreDuplicates: true })
-                    .select('id');
-
-                  if (inserted && inserted.length > 0) {
-                    newJobsFound += inserted.length;
-                    // Stage 1/Stage 2 decoupling: background worker hydrates descriptions,
-                    // runs JEV classification, and pulls LeadOcean rosters asynchronously.
-                  }
-                }
-              }
-            }
-
-            for (const c of batch) scannedIdsInPage.push(c.id);
           } catch (batchErr: any) {
             errorsCount++;
             console.warn('[RadarEngine] Batch error:', batchErr?.message);

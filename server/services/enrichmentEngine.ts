@@ -323,6 +323,7 @@ export async function enrichCompanyServer(
     const MAX_BASELINE_PAGES = 100;
     const parsedJobs: ReturnType<typeof parseBatchJobsHtml> = [];
     const seenJobIds = new Set<string>();
+    let baselineError: string | null = null;
     for (let page = 0; page < MAX_BASELINE_PAGES; page++) {
       const jobsUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?f_C=${numericId}&geoId=92000000&sortBy=DD&start=${page * 10}`;
       const jobsRes = await fetchWithProxyRetry(
@@ -331,7 +332,10 @@ export async function enrichCompanyServer(
         4,
         { retryEmptyStub: true }
       );
-      if (jobsRes.status !== 200 || !jobsRes.body) break;
+      if (jobsRes.status !== 200 || !jobsRes.body) {
+        baselineError = jobsRes.status !== 200 ? `HTTP ${jobsRes.status}` : 'Empty response body';
+        break;
+      }
       const items = parseBatchJobsHtml(jobsRes.body);
       if (items.length === 0) break;
       let newOnPage = 0;
@@ -383,18 +387,42 @@ export async function enrichCompanyServer(
       // classify with JEV, and fetch LeadOcean rosters asynchronously without stalling worker slots.
     }
 
-    await supabase
-      .from('master_companies')
-      .update({
-        ...metaPatch,
-        linkedin_url: liUrl,
-        linkedin_company_id: numericId,
-        status: 'active_pool',
-        error_message: null,
-        last_scanned_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', comp.id);
+    const updateFields: Record<string, any> = {
+      ...metaPatch,
+      linkedin_url: liUrl,
+      linkedin_company_id: numericId,
+      status: 'active_pool',
+      error_message: baselineError ? `baseline_scan_incomplete: ${baselineError}` : null,
+      updated_at: new Date().toISOString()
+    };
+    if (!baselineError) {
+      updateFields.last_scanned_at = new Date().toISOString();
+    }
+
+    await supabase.from('master_companies').update(updateFields).eq('id', comp.id);
+
+    if (baselineError) {
+      // Queue a durable full open-jobs retry (~15m later) without re-downloading the 41 KB company page
+      await supabase.from('background_jobs').insert({
+        job_type: 'radar_sweep_batch',
+        status: 'queued',
+        priority: 6,
+        max_attempts: 3,
+        run_after: new Date(Date.now() + 15 * 60_000).toISOString(),
+        payload: {
+          companies: [
+            {
+              id: comp.id,
+              name: metaPatch.name || comp.name,
+              linkedin_url: liUrl,
+              linkedin_company_id: numericId
+            }
+          ],
+          lookbackSec: 0,
+          source: 'baseline_retry'
+        }
+      });
+    }
 
     return { success: true, jobsFound: parsedJobs.length };
   } catch (err: any) {

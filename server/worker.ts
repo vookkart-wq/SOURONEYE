@@ -2,7 +2,7 @@ import { getServerEnv } from './env.ts';
 import { getServiceSupabase } from './db.ts';
 import { enrichCompanyServer, hydrateAndClassifyJobOnServer } from './services/enrichmentEngine.ts';
 import { scanCompanyRosterServer } from './services/leadOcean.ts';
-import { startBackgroundScheduler } from './services/radarEngine.ts';
+import { runRadarBatchForCompanies, startBackgroundScheduler, type RadarCompanyInput } from './services/radarEngine.ts';
 import { generateJobsExportCsv } from './services/exportService.ts';
 import { processTamImportFile, type TamImportRow } from './services/tamStreamIngest.ts';
 import type { BackgroundJobRecord } from '../shared/types.ts';
@@ -147,6 +147,48 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
       return;
     }
 
+    if (job.job_type === 'radar_sweep_batch') {
+      const companies = (Array.isArray(job.payload?.companies) ? job.payload.companies : []) as RadarCompanyInput[];
+      const lookbackSec = Number(job.payload?.lookbackSec ?? 86400);
+      const isBaselineRetry = job.payload?.source === 'baseline_retry';
+      if (companies.length === 0) {
+        await supabase
+          .from('background_jobs')
+          .update({
+            status: 'completed',
+            progress: { stage: 'skipped', reason: 'empty_batch' },
+            result: { skipped: true },
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', job.id);
+        return;
+      }
+
+      await supabase
+        .from('background_jobs')
+        .update({ progress: { stage: 'scanning_batch', count: companies.length }, updated_at: new Date().toISOString() })
+        .eq('id', job.id);
+
+      const res = await runRadarBatchForCompanies(companies, Number.isFinite(lookbackSec) ? lookbackSec : 86400, {
+        clearBaselineError: isBaselineRetry
+      });
+      if (res.hadError && job.attempts < job.max_attempts) {
+        throw new Error(`Radar retry batch hit rate limit (${companies.length} companies)`);
+      }
+
+      await supabase
+        .from('background_jobs')
+        .update({
+          status: res.hadError ? 'failed' : 'completed',
+          progress: { stage: res.hadError ? 'failed' : 'completed', count: companies.length, newJobsFound: res.newJobsFound },
+          result: res,
+          error_message: res.hadError ? 'Exhausted retry attempts on HTTP 429/challenge' : null,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', job.id);
+      return;
+    }
+
     if (job.job_type === 'export_csv') {
       const exportId = String(job.payload?.exportId || '');
       if (!exportId) {
@@ -195,11 +237,13 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
       .eq('id', job.id);
   } catch (err: any) {
     const canRetry = job.attempts < job.max_attempts;
+    const retryDelayMs =
+      job.job_type === 'radar_sweep_batch' ? job.attempts * 15 * 60_000 : job.attempts * 30_000;
     await supabase
       .from('background_jobs')
       .update({
         status: canRetry ? 'queued' : 'failed',
-        run_after: canRetry ? new Date(Date.now() + job.attempts * 30_000).toISOString() : undefined,
+        run_after: canRetry ? new Date(Date.now() + retryDelayMs).toISOString() : undefined,
         locked_by: null,
         locked_at: null,
         error_message: err?.message || 'Worker exception',
@@ -218,7 +262,7 @@ async function runBgJobsLoop(): Promise<void> {
       const supabase = getServiceSupabase();
       const { data: claimed, error } = await supabase.rpc('claim_background_jobs', {
         p_worker_id: workerId,
-        p_job_types: ['company_enrich', 'job_hydrate_classify', 'roster_enrich', 'export_csv'],
+        p_job_types: ['company_enrich', 'job_hydrate_classify', 'roster_enrich', 'radar_sweep_batch', 'export_csv'],
         p_limit: freeSlots
       });
       if (!error && claimed && claimed.length > 0) {
