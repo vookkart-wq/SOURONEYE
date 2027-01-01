@@ -93,8 +93,10 @@ export async function hydrateAndClassifyJobOnServer(job: {
     let detailDescription = (job.description || '').trim();
 
     if (!detailDescription) {
+      // Plan A: lightweight guest jobPosting endpoint (~8 KB gzipped).
+      // Retry directly on 429/transient errors instead of spilling into the 3.8x heavier /jobs/view/ page.
       const detailUrl = `https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${job.linkedin_job_id}`;
-      const guestRes = await fetchWithProxyRetry(detailUrl, { 'User-Agent': CHROME_UA }, 3);
+      const guestRes = await fetchWithProxyRetry(detailUrl, { 'User-Agent': CHROME_UA }, 5);
 
       if (guestRes.status === 200 && isClosedJobHtml(guestRes.body)) {
         await markJobClosed(supabase, job.id);
@@ -110,9 +112,21 @@ export async function hydrateAndClassifyJobOnServer(job: {
             })
           : null;
 
-      if (guestRes.status !== 200 || !guestRes.body?.trim() || !detail?.description?.trim()) {
+      // Plan B (/jobs/view/, ~30 KB) ONLY when Plan A returned a real 200 with missing description or a 404 to confirm.
+      const shouldFallbackToView =
+        (guestRes.status === 200 && (!guestRes.body?.trim() || !detail?.description?.trim())) ||
+        guestRes.status === 404;
+
+      if (shouldFallbackToView) {
         const viewUrl = `https://www.linkedin.com/jobs/view/${job.linkedin_job_id}`;
-        const viewRes = await fetchViaResidentialProxy(viewUrl, { 'User-Agent': CHROME_UA });
+        const viewRes = await fetchViaResidentialProxy(
+          viewUrl,
+          { 'User-Agent': CHROME_UA },
+          undefined,
+          5,
+          false,
+          { retries: 1 }
+        );
 
         if (viewRes.status === 404 || isClosedJobHtml(viewRes.body) || isSoft404Html(viewRes.body)) {
           await markJobClosed(supabase, job.id);

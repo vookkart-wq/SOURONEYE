@@ -435,6 +435,80 @@ export async function runRadarBatchForCompanies(
 }
 
 /**
+ * Atomically decrements errors_count (and adds any newly discovered jobs) on the parent
+ * radar_sweep_runs row once a queued radar_sweep_batch retry succeeds.
+ */
+export async function recordRadarRetryRecovered(runId: string, newJobsFound: number): Promise<void> {
+  if (!runId) return;
+  const addJobs = Math.max(0, Math.floor(newJobsFound || 0));
+  const supabase = getServiceSupabase();
+
+  let updatedRow: { errors_count: number; new_jobs_found: number; finished_at: string | null } | null = null;
+  if (getServerEnv().DATABASE_URL) {
+    const pgClient = createPgClient();
+    try {
+      await pgClient.connect();
+      const res = await pgClient.query(
+        `UPDATE public.radar_sweep_runs
+         SET errors_count = GREATEST(0, COALESCE(errors_count, 0) - 1),
+             new_jobs_found = COALESCE(new_jobs_found, 0) + $2
+         WHERE id = $1
+         RETURNING errors_count, new_jobs_found, finished_at`,
+        [runId, addJobs]
+      );
+      if (res.rows[0]) {
+        updatedRow = {
+          errors_count: Number(res.rows[0].errors_count) || 0,
+          new_jobs_found: Number(res.rows[0].new_jobs_found) || 0,
+          finished_at: res.rows[0].finished_at ? new Date(res.rows[0].finished_at).toISOString() : null
+        };
+      }
+    } catch (err: any) {
+      console.warn('[RadarEngine] recordRadarRetryRecovered PG error:', err?.message);
+    } finally {
+      await pgClient.end().catch(() => {});
+    }
+  } else {
+    const { data: runRow } = await supabase
+      .from('radar_sweep_runs')
+      .select('errors_count, new_jobs_found, finished_at')
+      .eq('id', runId)
+      .maybeSingle();
+    if (runRow) {
+      const nextErr = Math.max(0, Number(runRow.errors_count || 0) - 1);
+      const nextJobs = Number(runRow.new_jobs_found || 0) + addJobs;
+      await supabase
+        .from('radar_sweep_runs')
+        .update({ errors_count: nextErr, new_jobs_found: nextJobs })
+        .eq('id', runId);
+      updatedRow = {
+        errors_count: nextErr,
+        new_jobs_found: nextJobs,
+        finished_at: runRow.finished_at || null
+      };
+    }
+  }
+
+  // Keep the "Last Run Result" summary card in sync if this retry belonged to the latest sweep
+  if (updatedRow && updatedRow.finished_at) {
+    try {
+      const cfg = await getScheduleConfig();
+      if (cfg.lastResult?.finishedAt && Date.parse(cfg.lastResult.finishedAt) === Date.parse(updatedRow.finished_at)) {
+        await saveScheduleConfig({
+          lastResult: {
+            ...cfg.lastResult,
+            errorsCount: updatedRow.errors_count,
+            newJobsFound: updatedRow.new_jobs_found
+          }
+        });
+      }
+    } catch {
+      // Non-blocking UI summary sync
+    }
+  }
+}
+
+/**
  * 1M-Company Ready Daily Radar Engine:
  * - Cursor-based keyset pagination (never loads 1M rows into RAM)
  * - Concurrent worker pool (default 10 parallel 150-ID batches via DataImpulse)
@@ -538,7 +612,7 @@ export async function executeDailyRadarScan(
       cursorId = chunkCompanies[chunkCompanies.length - 1].id;
       totalCompanies += chunkCompanies.length;
 
-      // Split into 50-company batches
+      // Split into BATCH_SIZE-company batches
       const batches: typeof chunkCompanies[] = [];
       for (let i = 0; i < chunkCompanies.length; i += BATCH_SIZE) {
         batches.push(chunkCompanies.slice(i, i + BATCH_SIZE));
@@ -574,7 +648,8 @@ export async function executeDailyRadarScan(
                 payload: {
                   companies: batchInput,
                   lookbackSec,
-                  source: 'radar_retry'
+                  source: 'radar_retry',
+                  runId: runId || null
                 }
               });
             } else {

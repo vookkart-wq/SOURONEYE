@@ -2,7 +2,7 @@ import { getServerEnv } from './env.ts';
 import { getServiceSupabase } from './db.ts';
 import { enrichCompanyServer, hydrateAndClassifyJobOnServer } from './services/enrichmentEngine.ts';
 import { scanCompanyRosterServer } from './services/leadOcean.ts';
-import { runRadarBatchForCompanies, startBackgroundScheduler, type RadarCompanyInput } from './services/radarEngine.ts';
+import { recordRadarRetryRecovered, runRadarBatchForCompanies, startBackgroundScheduler, type RadarCompanyInput } from './services/radarEngine.ts';
 import { generateJobsExportCsv } from './services/exportService.ts';
 import { processTamImportFile, type TamImportRow } from './services/tamStreamIngest.ts';
 import type { BackgroundJobRecord } from '../shared/types.ts';
@@ -174,6 +174,10 @@ async function processSingleBackgroundJob(job: BackgroundJobRecord): Promise<voi
       });
       if (res.hadError && job.attempts < job.max_attempts) {
         throw new Error(`Radar retry batch hit rate limit (${companies.length} companies)`);
+      }
+
+      if (!res.hadError && !isBaselineRetry && job.payload?.runId) {
+        await recordRadarRetryRecovered(String(job.payload.runId), res.newJobsFound);
       }
 
       await supabase
